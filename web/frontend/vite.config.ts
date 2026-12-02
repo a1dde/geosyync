@@ -1,0 +1,35 @@
+import { fileURLToPath, URL } from 'node:url'
+
+import vue from '@vitejs/plugin-vue'
+import { defineConfig, loadEnv } from 'vite'
+
+/**
+ * In development the dev server proxies the backend, so the browser talks to a
+ * single origin. That keeps CORS out of the picture entirely instead of
+ * loosening it on the backend for the sake of local work.
+ */
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd(), '')
+  const backend = env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000'
+  const proxied = { target: backend, changeOrigin: true }
+
+  return {
+    plugins: [vue()],
+    resolve: {
+      alias: {
+        '@': fileURLToPath(new URL('./src', import.meta.url)),
+      },
+    },
+    server: {
+      proxy: {
+        '/api': proxied,
+        '/health': proxied,
+        '/version': proxied,
+      },
+    },
+    test: {
+      environment: 'jsdom',
+      include: ['tests/**/test_*.ts'],
+    },
+  }
+})

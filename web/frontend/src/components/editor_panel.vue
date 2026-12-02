@@ -1,0 +1,202 @@
+<script setup lang="ts">
+/**
+ * The right-hand panel every editor lives in: heading, failure notice, fields,
+ * and the Confirm / Cancel pair. Keeping it in one place means a form cannot
+ * quietly grow a different set of actions from its neighbours.
+ */
+withDefaults(
+  defineProps<{
+    title: string
+    failure?: string
+    is_saving?: boolean
+    /** Field columns on a wide screen. One column on a phone regardless. */
+    columns?: number
+  }>(),
+  { failure: '', is_saving: false, columns: 2 },
+)
+
+const emit = defineEmits<{ confirm: []; cancel: [] }>()
+</script>
+
+<template>
+  <!-- Phones and tablets: the panel is a sheet over the content; tapping outside cancels. -->
+  <div class="sheet-backdrop" aria-hidden="true" @click="!is_saving && emit('cancel')"></div>
+  <aside class="panel editor" :aria-label="title">
+    <header class="editor-head">
+      <h2>{{ title }}</h2>
+      <button
+        class="close"
+        type="button"
+        aria-label="Закрыть"
+        :disabled="is_saving"
+        @click="emit('cancel')"
+      >
+        ×
+      </button>
+    </header>
+
+    <!-- Row actions the page header holds on a desktop; the sheet covers it on a phone. -->
+    <div v-if="$slots.tools" class="tools">
+      <slot name="tools" />
+    </div>
+
+    <p v-if="failure" class="notice notice-error">{{ failure }}</p>
+
+    <form @submit.prevent="emit('confirm')">
+      <div class="form-grid" :style="{ '--field-columns': columns }">
+        <slot />
+      </div>
+
+      <slot name="hint" />
+
+      <div class="actions">
+        <button class="btn btn-primary" type="submit" :disabled="is_saving">
+          {{ is_saving ? 'Сохраняем…' : 'Сохранить' }}
+        </button>
+        <button class="btn" type="button" :disabled="is_saving" @click="emit('cancel')">
+          Отмена
+        </button>
+      </div>
+    </form>
+  </aside>
+</template>
+
+<style scoped>
+.editor {
+  padding: 14px 16px;
+}
+
+.editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+h2 {
+  font-size: 14px;
+}
+
+.close {
+  display: none;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  margin: -10px -10px -10px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 24px;
+  line-height: 1;
+}
+
+.tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tools :deep(.btn) {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.form-grid :deep(.problem) {
+  display: block;
+  margin-top: 3px;
+  color: var(--danger-text);
+  font-size: 12px;
+}
+
+.actions .btn { flex: 1 1 100px; }
+
+.dialog .editor { padding: 0; border: 0; box-shadow: none; }
+.dialog .sheet-backdrop { display: none; }
+
+:deep(.hint) {
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* Phones and tablets: a bottom sheet, so the list keeps its place underneath. */
+@media (max-width: 1024px) {
+  .editor {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    width: min(720px, 100%);
+    max-height: calc(100vh - 12px);
+    max-height: calc(100dvh - 12px - env(safe-area-inset-top));
+    margin: 0 auto;
+    padding: 0 16px calc(12px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 10px 10px 0 0;
+    box-shadow: 0 -8px 24px rgb(0 0 0 / 0.18);
+  }
+
+  .editor-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin: 0 -16px 10px;
+    padding: 12px 16px 8px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+
+  h2 {
+    font-size: 16px;
+  }
+
+  .close {
+    display: block;
+  }
+
+  .tools {
+    display: flex;
+  }
+
+  .actions {
+    position: sticky;
+    bottom: calc(-12px - env(safe-area-inset-bottom));
+    margin: 12px -16px 0;
+    padding: 10px 16px 12px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  /* Inside a dialog the dialog is already the sheet. */
+  .dialog .editor {
+    position: static;
+    width: auto;
+    max-height: none;
+    padding: 0;
+    overflow: visible;
+    border: none;
+    box-shadow: none;
+  }
+
+  .dialog .editor-head {
+    position: static;
+    margin: 0 0 10px;
+    padding: 0;
+    border-bottom: none;
+  }
+
+  .dialog .close {
+    display: none;
+  }
+
+  .dialog .actions {
+    position: static;
+    margin: 12px 0 0;
+    padding: 10px 0 0;
+  }
+}
+
+</style>
