@@ -59,6 +59,19 @@ beforeEach(() => {
 })
 
 describe('point editor', () => {
+  it('keeps unsaved edits when the operator dismisses the discard prompt', async () => {
+    const discard = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const wrapper = editor(POINT)
+    const sigma = field(wrapper, 'σN, мм')
+    await sigma.setValue('3.5')
+    await wrapper.get('.sheet-backdrop').trigger('click')
+    expect(discard).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('cancelled')).toBeUndefined()
+    expect(sigma.element.value).toBe('3.5')
+    await wrapper.get('.close').trigger('click')
+    expect(wrapper.emitted('cancelled')).toHaveLength(1)
+  })
+
   it('shows a stored sigma in millimetres', () => {
     const wrapper = editor(POINT)
 

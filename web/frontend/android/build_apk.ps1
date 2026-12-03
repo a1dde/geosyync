@@ -40,7 +40,7 @@ try {
     if (!(Test-Path $key_path)) {
         keytool -genkeypair -keystore $key_path -storepass android -keypass android -alias preview -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=GEOSYNC Preview'
     }
-    $apk_path = Join-Path $build_path 'geosyync_preview.apk'
+    $apk_path = Join-Path $build_path 'geosync.apk'
     & "$tools_path/apksigner.bat" sign --v4-signing-enabled false --ks $key_path --ks-pass pass:android --out $apk_path "$build_path/aligned.apk"
     & "$tools_path/apksigner.bat" verify --verbose $apk_path
     $output_apk_path = Join-Path $output_path (Split-Path -Leaf $apk_path)

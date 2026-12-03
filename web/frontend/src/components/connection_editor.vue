@@ -69,6 +69,9 @@ const draft = ref({ ..._build_draft(props.connection), ..._build_campbell_draft(
 const fields = use_draft_fields(draft)
 const failure = ref('')
 const is_saving = ref(false)
+const panel = ref<InstanceType<typeof EditorPanel> | null>(null)
+const saved_draft = ref(JSON.stringify(draft.value))
+const is_dirty = computed(() => JSON.stringify(draft.value) !== saved_draft.value)
 const { is_running: is_instrument_action_running, run: run_instrument_action } = use_instrument_action()
 
 const link_modes = computed(() =>
@@ -82,6 +85,7 @@ watch(
   () => props.connection?.id ?? null,
   () => {
     draft.value = { ..._build_draft(props.connection), ..._build_campbell_draft() }
+    saved_draft.value = JSON.stringify(draft.value)
     fields.clear()
     failure.value = ''
   },
@@ -137,7 +141,11 @@ function _build_payload(): ConnectionWrite | null {
   return fields.is_valid() ? body : null
 }
 
-defineExpose({ _build_payload, is_saving, is_instrument_action_running })
+defineExpose({
+  _build_payload,
+  is_instrument_action_running,
+  request_cancel: () => panel.value?.request_cancel(),
+})
 
 async function confirm(): Promise<void> {
   failure.value = ''
@@ -147,7 +155,11 @@ async function confirm(): Promise<void> {
   }
   is_saving.value = true
   try {
-    emit('saved', props.connection === null ? await api.create_connection(body) : await api.update_connection(props.connection.id, body))
+    const connection = props.connection === null
+      ? await api.create_connection(body)
+      : await api.update_connection(props.connection.id, body)
+    saved_draft.value = JSON.stringify(draft.value)
+    emit('saved', connection)
   } catch (cause) {
     failure.value =
       cause instanceof ApiError ? cause.message : 'Нет связи с системой. Повторите попытку.'
@@ -211,10 +223,13 @@ const detected_baud = ref(115200)
 <template>
   <component
     :is="embedded ? 'div' : EditorPanel"
+    ref="panel"
     v-bind="embedded ? { class: 'embedded-connection' } : {}"
     :title="is_creating ? 'Новое подключение' : connection!.name"
     :failure="failure"
     :is_saving="is_saving"
+    :is_busy="is_instrument_action_running"
+    :is_dirty="is_dirty"
     @confirm="confirm"
     @cancel="emit('cancelled')"
   >

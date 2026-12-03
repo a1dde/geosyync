@@ -88,16 +88,24 @@ const orientation_result = ref('')
 const learned_point_to_forget = ref<number | null>(null)
 const is_instrument_choice_open = ref(false)
 const is_connection_editor_open = ref(false)
+const is_connection_first = ref(false)
 const new_sensor_editor = ref<InstanceType<typeof SensorEditor> | null>(null)
 const new_station_editor = ref<InstanceType<typeof TpsCreateEditor> | null>(null)
 const link_editor = ref<InstanceType<typeof ConnectionEditor> | null>(null)
 
 function dismiss_new_instrument(): void {
-  if (!new_sensor_editor.value?.is_saving && !new_station_editor.value?.is_saving) is_instrument_choice_open.value = false
+  if (is_tps.value) new_station_editor.value?.request_cancel()
+  else new_sensor_editor.value?.request_cancel()
 }
 
 function dismiss_connection_editor(): void {
-  if (!link_editor.value?.is_saving && !link_editor.value?.is_instrument_action_running) is_connection_editor_open.value = false
+  if (!link_editor.value?.is_instrument_action_running) link_editor.value?.request_cancel()
+}
+
+function cancel_connection_editor(): void {
+  is_connection_editor_open.value = false
+  if (is_connection_first.value) is_instrument_choice_open.value = false
+  is_connection_first.value = false
 }
 
 const connection_to_edit = ref<Connection | null>(null)
@@ -110,8 +118,18 @@ function open_connection_editor(record_id?: number, modes?: string[]): void {
   is_connection_editor_open.value = true
 }
 
-async function handle_connection_saved(connection: Connection): Promise<void> {
-  await connections.reload()
+function start_instrument(has_new_connection = false): void {
+  editing.value = { kind: 'none' }
+  new_connection_id.value = null
+  is_instrument_choice_open.value = true
+  is_connection_first.value = is_tps.value
+    && (has_new_connection || !available_connections_for_tps.value.length)
+  if (is_connection_first.value) open_connection_editor()
+}
+
+function handle_connection_saved(connection: Connection): void {
+  is_connection_first.value = false
+  connections.data.value = [...connections.data.value.filter((row) => row.id !== connection.id), connection]
   if (is_instrument_choice_open.value) new_connection_id.value = connection.id
   else if (edited_sensor.value) sensor_draft.value.connection = String(connection.id)
   is_connection_editor_open.value = false
@@ -436,12 +454,15 @@ function toggle_tps(record_id: number): void {
 }
 
 function parse_azimuth(value: string): number | null {
-  const match = /^(\d{1,3})°(\d{1,2})'(\d{1,2}(?:\.\d+)?)"$/.exec(value.trim())
+  const trimmed = value.trim()
+  const match = /^(\d{1,3})\s*°\s*(\d{1,2})\s*['′]\s*(\d{1,2}(?:[.,]\d+)?)\s*["″]$/.exec(trimmed)
+    ?? /^(\d{1,3})\s+(\d{1,2})\s+(\d{1,2}(?:[.,]\d+)?)$/.exec(trimmed)
+    ?? /^(\d{3})(\d{2})(\d{2}(?:[.,]\d+)?)$/.exec(trimmed)
   if (!match) return null
   const [, degrees, minutes, seconds] = match
   const degree_value = Number(degrees)
   const minute_value = Number(minutes)
-  const second_value = Number(seconds)
+  const second_value = Number(seconds.replace(',', '.'))
   if (degree_value > 360 || minute_value >= 60 || second_value >= 60 || (degree_value === 360 && (minute_value !== 0 || second_value !== 0))) return null
   return (degree_value + minute_value / 60 + second_value / 3600) * Math.PI / 180
 }
@@ -469,26 +490,6 @@ async function calculate_azimuth(): Promise<void> {
     orientation_error.value = 'Не удалось считать направление тахеометра.'
     calculated_azimuth.value = null
   }
-}
-
-function mask_azimuth(event: Event): void {
-  calculated_azimuth.value = null
-  const input_element = event.target as HTMLInputElement
-  const raw = input_element.value.replace(/[^0-9.]/g, '')
-  const dot = raw.indexOf('.')
-  const digits = raw.replace(/\./g, '')
-  const degrees = digits.slice(0, 3)
-  const minutes = digits.slice(3, 5)
-  const second_digits = digits.slice(5, 7)
-  const fraction = dot >= 0 ? digits.slice(Math.max(7, dot - (dot > 5 ? 1 : 0)), 10) : ''
-  let value = degrees
-  if (degrees.length === 3) value += '°'
-  if (minutes) value += minutes
-  if (minutes.length === 2) value += "'"
-  if (second_digits) value += second_digits
-  if (second_digits.length === 2) value += fraction ? `.${fraction}\"` : '\"'
-  azimuth.value = value
-  input_element.value = value
 }
 
 async function apply_azimuth(): Promise<void> {
@@ -957,9 +958,12 @@ onMounted(async () => {
       :title="is_tps ? 'Тахеометры' : 'Датчики'"
     >
       <template #actions>
-        <button class="btn btn-primary" @click="editing = { kind: 'none' }; new_connection_id = null; is_instrument_choice_open = true">
+        <button class="btn btn-primary" type="button" :disabled="is_tps && connections.is_loading.value"
+                @click="start_instrument()">
           {{ is_tps ? 'Добавить тахеометр' : 'Добавить датчик' }}
         </button>
+        <button v-if="is_tps && available_connections_for_tps.length" class="btn" type="button"
+                @click="start_instrument(true)">Добавить с новым подключением</button>
         <button
           class="btn"
           :disabled="connections.is_loading.value"
@@ -1095,11 +1099,7 @@ onMounted(async () => {
                :aria-label="is_tps ? 'Новая станция' : 'Новый датчик'">
         <TpsCreateEditor v-if="is_tps" ref="new_station_editor" :connections="available_connections_for_tps" :points="free_points"
                          :cycles="cycles.data.value" :new_connection_id="new_connection_id"
-                         @saved="handle_tps_saved" @cancelled="is_instrument_choice_open = false">
-          <template #connection-actions>
-            <div class="wide"><button type="button" class="btn" @click="open_connection_editor()">Новое подключение</button></div>
-          </template>
-        </TpsCreateEditor>
+                         @saved="handle_tps_saved" @cancelled="is_instrument_choice_open = false" />
         <SensorEditor v-else ref="new_sensor_editor" :sensor="null" :points="points.data.value" :connections="available_connections_for_sensor"
                       :drivers="sensor_drivers.data.value" has_inline_connection
                       @saved="handle_new_sensor_saved" @cancelled="is_instrument_choice_open = false" />
@@ -1110,7 +1110,7 @@ onMounted(async () => {
          @click.self="dismiss_connection_editor" @keydown.esc.stop="dismiss_connection_editor">
       <section class="dialog panel instrument-dialog" role="dialog" aria-modal="true" aria-label="Настройки подключения">
         <ConnectionEditor ref="link_editor" :connection="connection_to_edit" :kind="kind" :link_modes="connection_link_modes" :driver="is_tps ? null : selected_sensor_driver"
-                          @saved="handle_connection_saved" @cancelled="is_connection_editor_open = false" />
+                          @saved="handle_connection_saved" @cancelled="cancel_connection_editor" />
       </section>
     </div>
 
@@ -1186,7 +1186,13 @@ onMounted(async () => {
         <h2 id="orientation-title">Ориентирование тахеометра</h2>
         <label><span class="field-label">Способ ориентирования</span><select v-model="orientation_type" :disabled="is_instrument_action_running || is_saving_station" @change="reset_orientation"><option value="azimuth">По дирекционному углу</option><option value="free_station">Свободная станция</option><option value="backsight">По известной станции и заднему пункту</option></select></label>
         <template v-if="orientation_type === 'azimuth'">
-          <label><span class="field-label">Дирекционный угол (градусы, минуты, секунды)</span><input :value="azimuth" placeholder="123°45'06.7\&quot;" class="numeric" inputmode="decimal" :disabled="is_instrument_action_running || is_saving_station" @input="mask_azimuth" /></label>
+          <label>
+            <span class="field-label">Дирекционный угол</span>
+            <input v-model="azimuth" placeholder="12 34 56,7" class="numeric"
+                   aria-describedby="azimuth-format" :disabled="is_instrument_action_running || is_saving_station"
+                   @input="calculated_azimuth = null; orientation_error = ''" />
+            <small id="azimuth-format" class="hint">Градусы, минуты и секунды через пробел.</small>
+          </label>
           <p v-if="orientation_error" class="notice notice-error">{{ orientation_error }}</p>
           <p v-if="calculated_azimuth !== null" class="hint">{{ calculated_azimuth.toFixed(10) }} рад</p>
           <p v-if="orientation_result" class="hint">{{ orientation_result }}</p>

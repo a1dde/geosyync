@@ -385,8 +385,10 @@ describe('sequence editor', () => {
     await submit(wrapper)
     expect(update).not.toHaveBeenCalled()
     await field_of(wrapper, 'Станция').get('select').setValue('17')
-    await field_of(wrapper, 'Доступные группы').find('select').setValue(['3'])
-    await wrapper.get('button.btn-primary').trigger('click')
+    await wrapper.get('input[aria-label="Поиск групп"]').setValue('нет совпадений')
+    expect(wrapper.find('input[type="checkbox"][value="3"]').exists()).toBe(false)
+    await wrapper.get('input[aria-label="Поиск групп"]').setValue('')
+    await wrapper.get('input[type="checkbox"][value="3"]').setValue(true)
     await submit(wrapper)
 
     expect(update).toHaveBeenCalledWith(SEQUENCE.id, expect.objectContaining({ setup_id: 17, add_ids: [GROUP.id] }))

@@ -162,8 +162,10 @@ watch(selected, async (point, _, on_cleanup) => {
 
 /** The panel edits a point or creates one; it never does both at once. */
 const editing = computed(() => is_creating.value || selected.value !== null)
+const point_editor = ref<InstanceType<typeof PointEditor> | null>(null)
 
 function select(row: Record<string, unknown>): void {
+  if (point_editor.value?.can_discard() === false) return
   link_error.value = ''
   is_creating.value = false
   saved.value = ''
@@ -173,6 +175,7 @@ function select(row: Record<string, unknown>): void {
 }
 
 function start_creating(): void {
+  if (is_creating.value || point_editor.value?.can_discard() === false) return
   link_error.value = ''
   selected_id.value = null
   saved.value = ''
@@ -436,6 +439,7 @@ watch([search, order_by, is_descending, status_filter], () => {
 
       <PointEditor
         v-if="editing"
+        ref="point_editor"
         :point="selected"
         :statuses="statuses.data.value"
         :cycles="cycles.data.value"

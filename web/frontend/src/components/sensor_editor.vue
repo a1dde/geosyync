@@ -49,7 +49,8 @@ const failure = ref('')
 const polling = ref(build_sensor_polling_draft(_build_sensor_config()))
 const polling_error = ref('')
 const is_saving = ref(false)
-defineExpose({ is_saving })
+const panel = ref<InstanceType<typeof EditorPanel> | null>(null)
+defineExpose({ request_cancel: () => panel.value?.request_cancel() })
 
 const is_creating = computed(() => props.sensor === null)
 const selected_driver = computed(() =>
@@ -174,6 +175,7 @@ async function confirm(): Promise<void> {
 
 <template>
   <EditorPanel
+    ref="panel"
     :title="is_creating ? 'Добавить прибор' : sensor!.name"
     :failure="failure"
     :is_saving="is_saving"

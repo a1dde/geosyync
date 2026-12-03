@@ -80,6 +80,10 @@ const draft = ref(_build_draft(props.point))
 const fields = use_draft_fields(draft)
 const failure = ref('')
 const is_saving = ref(false)
+const panel = ref<InstanceType<typeof EditorPanel> | null>(null)
+const saved_draft = ref(JSON.stringify(draft.value))
+const is_dirty = computed(() => JSON.stringify(draft.value) !== saved_draft.value)
+defineExpose({ can_discard: () => panel.value?.can_discard() ?? true })
 
 const is_creating = computed(() => props.point === null)
 
@@ -87,6 +91,7 @@ watch(
   () => props.point?.id ?? null,
   () => {
     draft.value = _build_draft(props.point)
+    saved_draft.value = JSON.stringify(draft.value)
     fields.clear()
     failure.value = ''
   },
@@ -125,13 +130,17 @@ async function confirm(): Promise<void> {
   is_saving.value = true
   try {
     if (props.point === null) {
-      emit('saved', await api.create_point(body))
+      const point = await api.create_point(body)
+      saved_draft.value = JSON.stringify(draft.value)
+      emit('saved', point)
     } else {
       const patch: PointPatch = {
         ...body,
         decrease_cycle: fields.optional_integer('decrease_cycle', 'Цикл вывода из работы'),
       }
-      emit('saved', await api.update_point(props.point.id, patch))
+      const point = await api.update_point(props.point.id, patch)
+      saved_draft.value = JSON.stringify(draft.value)
+      emit('saved', point)
     }
   } catch (cause) {
     failure.value =
@@ -144,6 +153,8 @@ async function confirm(): Promise<void> {
 
 <template>
   <EditorPanel
+    ref="panel"
+    :is_dirty="is_dirty"
     :title="is_creating ? 'Новый пункт' : point!.name"
     :failure="failure"
     :is_saving="is_saving"

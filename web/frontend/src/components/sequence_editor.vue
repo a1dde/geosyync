@@ -68,18 +68,25 @@ const fields = use_draft_fields(draft)
 const failure = ref('')
 const is_saving = ref(false)
 const subscribed = ref<number[]>([])
-const available_ids = ref<number[]>([])
-const subscribed_ids = ref<number[]>([])
+const group_filter = ref('')
 
 const is_creating = computed(() => props.sequence === null)
+const group_options = computed(() => [...new Map(
+  [...props.groups, ...props.members].map((group) => [group.id, group]),
+).values()])
+const selected_groups = computed(() => group_options.value.filter((group) => subscribed.value.includes(group.id)))
+const visible_groups = computed(() => {
+  const search = group_filter.value.trim().toLocaleLowerCase()
+  return group_options.value.filter((group) => group.name.toLocaleLowerCase().includes(search))
+})
+const is_dirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(_build_draft(props.sequence))
+  || subscribed.value.length !== props.members.length
+  || props.members.some((group) => !subscribed.value.includes(group.id)))
 
 function reset_draft(): void {
   draft.value = _build_draft(props.sequence)
-  const known_ids = new Set(props.groups.map((group) => group.id))
   subscribed.value = [...new Set(props.members.map((group) => group.id))]
-    .filter((record_id) => known_ids.has(record_id))
-  available_ids.value = []
-  subscribed_ids.value = []
+  group_filter.value = ''
   fields.clear()
   failure.value = ''
 }
@@ -87,7 +94,6 @@ function reset_draft(): void {
 watch(
   [
     () => props.sequence?.id ?? null,
-    () => props.groups.map((group) => group.id).join(','),
     () => props.members.map((group) => group.id).join(','),
   ],
   reset_draft,
@@ -97,28 +103,6 @@ reset_draft()
 watch(() => props.setup_id, (record_id) => {
   draft.value.setup_id = record_id == null ? '' : String(record_id)
 })
-
-const available_groups = computed(() =>
-  props.groups.filter((group) => !subscribed.value.includes(group.id)),
-)
-const subscribed_groups = computed(() =>
-  props.groups.filter((group) => subscribed.value.includes(group.id)),
-)
-
-function subscribe(): void {
-  const allowed = new Set(available_groups.value.map((group) => group.id))
-  for (const record_id of available_ids.value.filter((record_id) => allowed.has(record_id))) {
-    if (!subscribed.value.includes(record_id)) subscribed.value.push(record_id)
-  }
-  available_ids.value = []
-}
-
-function unsubscribe(): void {
-  const allowed = new Set(subscribed_groups.value.map((group) => group.id))
-  const remove = new Set(subscribed_ids.value.filter((record_id) => allowed.has(record_id)))
-  subscribed.value = subscribed.value.filter((record_id) => !remove.has(record_id))
-  subscribed_ids.value = []
-}
 
 function _build_payload(): CycleSequenceWrite | null {
   fields.clear()
@@ -191,6 +175,7 @@ async function confirm(): Promise<void> {
     :title="is_creating ? 'Новое расписание' : sequence!.name"
     :failure="failure"
     :is_saving="is_saving"
+    :is_dirty="is_dirty"
     @confirm="confirm"
     @cancel="emit('cancelled')"
   >
@@ -264,35 +249,26 @@ async function confirm(): Promise<void> {
       <small v-if="fields.problems.value.setup_id" class="problem">{{ fields.problems.value.setup_id }}</small>
     </label>
 
-    <div class="membership wide">
-      <label>
-        <span class="field-label">Доступные группы</span>
-        <select v-model="available_ids" multiple size="7">
-          <option v-for="group in available_groups" :key="group.id" :value="group.id">
-            {{ group.name }}
-          </option>
-        </select>
-      </label>
-      <div class="membership-actions button-row">
-        <button class="btn btn-primary" type="button" :disabled="available_ids.length === 0" @click="subscribe">Добавить</button>
-        <button class="btn" type="button" :disabled="subscribed_ids.length === 0" @click="unsubscribe">Убрать</button>
+    <fieldset class="membership wide" :disabled="is_saving">
+      <legend>Группы в обходе · {{ subscribed.length }}</legend>
+      <p v-if="selected_groups.length" class="hint">{{ selected_groups.map((group) => group.name).join(', ') }}</p>
+      <input v-if="group_options.length" v-model="group_filter" type="search" aria-label="Поиск групп"
+             placeholder="Поиск групп" @keydown.enter.prevent />
+      <div v-if="visible_groups.length" class="group-options">
+        <label v-for="group in visible_groups" :key="group.id" class="group-option">
+          <input v-model="subscribed" type="checkbox" :value="group.id" />
+          <span>{{ group.name }}</span>
+        </label>
       </div>
-      <label>
-        <span class="field-label">Группы в обходе</span>
-        <select v-model="subscribed_ids" multiple size="7">
-          <option v-for="group in subscribed_groups" :key="group.id" :value="group.id">
-            {{ group.name }}
-          </option>
-        </select>
-      </label>
-    </div>
+      <p v-else class="hint">{{ group_options.length ? 'Группы не найдены.' : 'Нет доступных групп.' }}</p>
+    </fieldset>
 
   </EditorPanel>
 </template>
 
 <style scoped>
-.membership { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
-.membership select { width: 100%; }
-.membership-actions { display: flex; flex-direction: column; gap: 8px; padding-top: 20px; }
-@media (max-width: 820px) { .membership { grid-template-columns: 1fr; }.membership-actions { padding-top: 0; } }
+.membership { min-width: 0; display: grid; gap: 8px; overflow-wrap: anywhere; }
+.group-options { max-height: 240px; overflow-y: auto; }
+.group-option { display: flex; align-items: center; gap: 10px; min-height: var(--touch-target); }
+.group-option input { width: 20px; height: 20px; flex: none; }
 </style>

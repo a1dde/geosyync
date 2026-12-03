@@ -21,6 +21,9 @@ const subscribed = ref<number[]>([])
 const filter = ref('')
 
 const is_creating = computed(() => props.group === null)
+const is_dirty = computed(() => draft.value.name !== (props.group?.name ?? '')
+  || subscribed.value.length !== props.members.length
+  || props.members.some((point) => !subscribed.value.includes(point.id)))
 
 watch(
   [
@@ -77,6 +80,7 @@ async function confirm(): Promise<void> {
     :title="is_creating ? 'Новая группа' : group!.name"
     :failure="failure"
     :is_saving="is_saving"
+    :is_dirty="is_dirty"
     :columns="1"
     @confirm="confirm"
     @cancel="emit('cancelled')"

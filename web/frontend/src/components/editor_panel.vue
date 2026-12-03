@@ -4,11 +4,16 @@
  * and the Confirm / Cancel pair. Keeping it in one place means a form cannot
  * quietly grow a different set of actions from its neighbours.
  */
-withDefaults(
+import { inject, ref } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
+
+const props = withDefaults(
   defineProps<{
     title: string
     failure?: string
     is_saving?: boolean
+    is_busy?: boolean
+    is_dirty?: boolean
     /** Field columns on a wide screen. One column on a phone regardless. */
     columns?: number
   }>(),
@@ -16,11 +21,32 @@ withDefaults(
 )
 
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
+const has_input = ref(false)
+
+function can_discard(): boolean {
+  return !props.is_saving && !props.is_busy && (!(props.is_dirty ?? has_input.value)
+    || window.confirm('Отбросить несохранённые изменения?'))
+}
+
+function request_cancel(): void {
+  if (can_discard()) emit('cancel')
+}
+
+function mark_saved(): void {
+  has_input.value = false
+}
+
+defineExpose({ can_discard, request_cancel, mark_saved })
+
+if (inject(matchedRouteKey, null)?.value) {
+  onBeforeRouteLeave(can_discard)
+  onBeforeRouteUpdate(can_discard)
+}
 </script>
 
 <template>
   <!-- Phones and tablets: the panel is a sheet over the content; tapping outside cancels. -->
-  <div class="sheet-backdrop" aria-hidden="true" @click="!is_saving && emit('cancel')"></div>
+  <div class="sheet-backdrop" aria-hidden="true" @click="request_cancel"></div>
   <aside class="panel editor" :aria-label="title">
     <header class="editor-head">
       <h2>{{ title }}</h2>
@@ -28,8 +54,8 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
         class="close"
         type="button"
         aria-label="Закрыть"
-        :disabled="is_saving"
-        @click="emit('cancel')"
+        :disabled="is_saving || is_busy"
+        @click="request_cancel"
       >
         ×
       </button>
@@ -42,7 +68,8 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
 
     <p v-if="failure" class="notice notice-error">{{ failure }}</p>
 
-    <form @submit.prevent="emit('confirm')">
+    <form @submit.prevent="!is_saving && !is_busy && emit('confirm')"
+          @input="has_input = true" @change="has_input = true">
       <div class="form-grid" :style="{ '--field-columns': columns }">
         <slot />
       </div>
@@ -50,10 +77,10 @@ const emit = defineEmits<{ confirm: []; cancel: [] }>()
       <slot name="hint" />
 
       <div class="actions">
-        <button class="btn btn-primary" type="submit" :disabled="is_saving">
+        <button class="btn btn-primary" type="submit" :disabled="is_saving || is_busy">
           {{ is_saving ? 'Сохраняем…' : 'Сохранить' }}
         </button>
-        <button class="btn" type="button" :disabled="is_saving" @click="emit('cancel')">
+        <button class="btn" type="button" :disabled="is_saving || is_busy" @click="request_cancel">
           Отмена
         </button>
       </div>

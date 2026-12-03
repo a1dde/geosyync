@@ -18,7 +18,7 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
   const stations = vi.spyOn(api, 'tps_stations').mockResolvedValue([other, setup] as never)
   vi.spyOn(api, 'points').mockResolvedValue(points as never)
   vi.spyOn(api, 'point_statuses').mockResolvedValue([{ id: 1, name: 'fixed' }] as never)
-  vi.spyOn(api, 'connections').mockResolvedValue([])
+  const connections = vi.spyOn(api, 'connections').mockResolvedValue([])
   vi.spyOn(api, 'sensors').mockResolvedValue([])
   vi.spyOn(api, 'sensor_drivers').mockResolvedValue([])
   vi.spyOn(api, 'core_sensors').mockResolvedValue({ tps: [], stream: [] })
@@ -47,17 +47,32 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
   }
   if (mode === 'backsight') {
     await click('Добавить тахеометр')
-    expect(wrapper.find('[aria-label="Новая станция"]').exists()).toBe(true)
-    await click('Новое подключение')
     expect(wrapper.find('[aria-label="Настройки подключения"]').exists()).toBe(true)
     const connection = wrapper.get('[aria-label="Настройки подключения"]')
     await connection.findAll('button').find((button) => button.text() === 'Отмена')!.trigger('click')
     expect(wrapper.find('[aria-label="Настройки подключения"]').exists()).toBe(false)
-    const station = wrapper.get('[aria-label="Новая станция"]')
-    await station.trigger('click')
-    expect(wrapper.find('[aria-label="Новая станция"]').exists()).toBe(true)
-    await wrapper.get('.overlay').trigger('click')
     expect(wrapper.find('[aria-label="Новая станция"]').exists()).toBe(false)
+
+    connections.mockResolvedValue([{ id: 20, name: 'Свободное подключение' }] as never)
+    await click('Обновить')
+    await click('Добавить тахеометр')
+    expect(wrapper.find('[aria-label="Настройки подключения"]').exists()).toBe(false)
+    expect(wrapper.get('[role="dialog"] select').text()).toContain('Свободное подключение')
+    await click('Отмена')
+
+    const create_connection = vi.spyOn(api, 'create_connection').mockResolvedValue({
+      id: 21, name: 'Новый порт', config_json: { kind: 'tps' },
+    } as never)
+    await click('Добавить с новым подключением')
+    const editor = wrapper.get('[aria-label="Настройки подключения"]')
+    await editor.findAll('input')[0]!.setValue('Новый порт')
+    await editor.findAll('input')[1]!.setValue('COM3')
+    await editor.get('form').trigger('submit')
+    await flushPromises()
+    expect(create_connection).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[aria-label="Настройки подключения"]').exists()).toBe(false)
+    expect((wrapper.get('[role="dialog"] select').element as HTMLSelectElement).value).toBe('21')
+    await click('Отмена')
   }
   await wrapper.findAll('tbody tr')[1]!.trigger('click')
   if (mode === 'backsight') {
@@ -86,7 +101,7 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
   await dialog.get('select').setValue(mode)
 
   if (mode === 'azimuth') {
-    await dialog.get('input').setValue('0000000')
+    await dialog.get('input').setValue('12°34′56,7″')
     await click('Измерить')
     expect(observe).toHaveBeenCalledWith(13, false)
   } else {
@@ -117,7 +132,10 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
       [2, 3].map((point_id) => ({ ...observation, point_id })),
     )
   } else {
-    expect(save).toHaveBeenCalledWith(5, { zerodir: mode === 'backsight' ? 0.25 : 0.5 })
+    const azimuth_rad = (12 + 34 / 60 + 56.7 / 3600) * Math.PI / 180
+    const [[setup_id, patch]] = save.mock.calls
+    expect(setup_id).toBe(5)
+    expect(patch.zerodir).toBeCloseTo(mode === 'backsight' ? 0.25 : 0.5 - azimuth_rad)
     expect(save_orientation).not.toHaveBeenCalled()
   }
   if (mode === 'backsight') {
