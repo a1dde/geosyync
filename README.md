@@ -10,7 +10,7 @@ npm run dev -- --host 127.0.0.1
 
 [http://127.0.0.1:5173](http://127.0.0.1:5173).
 
-Сборка APK:
+```Сборка APK
 npm --prefix web/frontend ci
 .\web\frontend\android\build_apk.ps1
-
+```
