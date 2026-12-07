@@ -12,6 +12,13 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
   const backend = env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000'
   const proxied = { target: backend, changeOrigin: true }
+  const station_proxy = env.VITE_DEV_STATION_TARGET
+    ? {
+        target: env.VITE_DEV_STATION_TARGET,
+        changeOrigin: true,
+        rewrite: (path: string) => path.replace(/^\/station-api/, '/api/v1'),
+      }
+    : undefined
 
   return {
     plugins: [vue()],
@@ -25,6 +32,7 @@ export default defineConfig(({ mode }) => {
         '/api': proxied,
         '/health': proxied,
         '/version': proxied,
+        ...(station_proxy ? { '/station-api': station_proxy } : {}),
       },
     },
     test: {

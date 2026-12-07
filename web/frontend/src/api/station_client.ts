@@ -1,0 +1,632 @@
+export type StationConnection = {
+  base_url: string
+  api_base_url?: string
+  token: string
+}
+
+export type StationDiscovery = {
+  station_id?: string
+  station_name?: string
+  api_base_url: string
+  api_version?: string
+  capabilities?: string[]
+}
+
+export type DiscoveredStation = {
+  service_name: string
+  host: string
+  port: number
+  base_url: string
+}
+
+export type StationCycle = {
+  id: string
+  name: string
+  cycle_type: 'leica' | 'sensors'
+  enabled: boolean
+  interval_seconds?: number
+  device_id?: string
+  setup_id?: string
+  face_mode?: string
+  point_ids?: string[]
+  sensor_ids?: string[]
+  sensor_id?: string
+}
+
+export type StationDevice = {
+  id: string
+  kind: string
+  name: string
+  enabled: boolean
+  driver?: string
+}
+
+export type StationPoint = Record<string, unknown> & {
+  id: string
+  name?: string
+}
+
+export type StationSetup = Record<string, unknown> & {
+  id: string
+  name?: string
+}
+
+export type StationDetectedDevice = {
+  device_id: string
+  port?: string
+  baud?: number
+  registered?: boolean
+  already_registered?: boolean
+}
+
+export type StationDeviceDiscovery = {
+  started: boolean
+  interval_seconds: number
+  known_ports: string[]
+  detected: StationDetectedDevice[]
+  last_scan: string | null
+}
+
+export type StationRecord = Record<string, unknown> & {
+  event_id?: string
+  kind?: string
+  ok?: boolean
+  recorded_at?: string
+  observed_at?: string
+  cycle_type?: string
+  point_name?: string
+  point_id?: string
+  sensor_name?: string
+  sensor_id?: string
+}
+
+export type StationCycleRunSummary = {
+  ok: boolean
+  status: string
+  measurement_records_count?: number
+  successful_measurements_count?: number
+  failed_measurements_count: number
+}
+
+export type StationCycleRunResult = {
+  cycle_id: string
+  cycle_type: 'leica' | 'sensors'
+  cycle_run_id: string
+  summary: StationCycleRunSummary
+}
+
+export type StationCycleRunResponse = {
+  ok: true
+  result: StationCycleRunResult
+}
+
+export type StationRecentData = {
+  count: number
+  records: StationRecord[]
+}
+
+type StationBridgeResponse = {
+  status: number
+  body: string
+}
+
+type StationBridge = {
+  request: (
+    request_id: string,
+    base_url: string,
+    token: string,
+    method: string,
+    path: string,
+    body: string,
+  ) => void
+  discover: (request_id: string) => void
+}
+
+declare global {
+  interface Window {
+    GeosyncStationBridge?: StationBridge
+    __geosyncStationResponse?: (
+      request_id: string,
+      status: number,
+      body: string,
+    ) => void
+  }
+}
+
+const STATION_API_PREFIX = '/api/v1'
+const STATION_SESSION_KEY = 'geosync.station_connection'
+const pending_requests = new Map<string, {
+  resolve: (response: StationBridgeResponse) => void
+  reject: (error: Error) => void
+  timeout_id: ReturnType<typeof setTimeout>
+}>()
+let next_request_id = 0
+
+export class StationApiError extends Error {
+  constructor(
+    readonly status: number,
+    detail: string,
+  ) {
+    super(detail)
+    this.name = 'StationApiError'
+  }
+}
+
+export function load_station_connection(): StationConnection {
+  const raw_connection = sessionStorage.getItem(STATION_SESSION_KEY)
+  if (!raw_connection) return { base_url: '', token: '' }
+
+  const parsed_connection: unknown = JSON.parse(raw_connection)
+  if (typeof parsed_connection !== 'object' || parsed_connection === null) {
+    throw new Error('Сохранённые параметры станции имеют неверный формат.')
+  }
+  const connection = parsed_connection as Partial<StationConnection>
+  return {
+    base_url: typeof connection.base_url === 'string' ? connection.base_url : '',
+    api_base_url: typeof connection.api_base_url === 'string' ? connection.api_base_url : undefined,
+    token: typeof connection.token === 'string' ? connection.token : '',
+  }
+}
+
+export function save_station_connection(connection: StationConnection): void {
+  sessionStorage.setItem(STATION_SESSION_KEY, JSON.stringify(connection))
+}
+
+export function clear_station_connection(): void {
+  sessionStorage.removeItem(STATION_SESSION_KEY)
+}
+
+function _normalize_base_url(base_url: string): string {
+  let parsed_url: URL
+  try {
+    parsed_url = new URL(base_url.trim())
+  } catch {
+    throw new Error('Введите адрес станции, например http://192.168.77.1:8766.')
+  }
+  if (!['http:', 'https:'].includes(parsed_url.protocol)
+    || !parsed_url.hostname
+    || parsed_url.username
+    || parsed_url.password
+    || parsed_url.search
+    || parsed_url.hash) {
+    throw new Error('Укажите HTTP(S)-адрес станции без учётных данных и параметров.')
+  }
+  const path = parsed_url.pathname.replace(/\/+$/, '')
+  if (path.split('/').some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('Путь в адресе станции содержит недопустимый сегмент.')
+  }
+  return `${parsed_url.origin}${path}`
+}
+
+function _validate_api_base_url(api_base_url: string, base_url: string): string {
+  let parsed_url: URL
+  try {
+    parsed_url = new URL(api_base_url)
+  } catch {
+    throw new Error('Станция вернула некорректный api_base_url.')
+  }
+  const root_url = new URL(base_url)
+  const path = parsed_url.pathname.replace(/\/+$/, '')
+  if (!['http:', 'https:'].includes(parsed_url.protocol)
+    || parsed_url.origin !== root_url.origin
+    || parsed_url.username
+    || parsed_url.password
+    || !path.endsWith(STATION_API_PREFIX)
+    || parsed_url.search
+    || parsed_url.hash) {
+    throw new Error('api_base_url станции не соответствует адресу подключения.')
+  }
+  return `${parsed_url.origin}${path}`
+}
+
+function _is_discovered_station(candidate: unknown): candidate is DiscoveredStation {
+  if (typeof candidate !== 'object' || candidate === null) return false
+  const station = candidate as Record<string, unknown>
+  return typeof station.service_name === 'string'
+    && typeof station.host === 'string'
+    && typeof station.port === 'number'
+    && Number.isInteger(station.port)
+    && station.port > 0
+    && station.port <= 65535
+    && station.base_url === `http://${station.host}:${station.port}`
+}
+
+function _is_record(candidate: unknown): candidate is Record<string, unknown> {
+  return typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
+}
+
+function _is_cycle_run_response(response: unknown): response is StationCycleRunResponse {
+  if (typeof response !== 'object' || response === null) return false
+  const response_body = response as Record<string, unknown>
+  if (response_body.ok !== true
+    || typeof response_body.result !== 'object' || response_body.result === null) return false
+
+  const result = response_body.result as Record<string, unknown>
+  if (typeof result.summary !== 'object' || result.summary === null) return false
+  const summary = result.summary as Record<string, unknown>
+  return typeof result.cycle_id === 'string'
+    && (result.cycle_type === 'leica' || result.cycle_type === 'sensors')
+    && typeof result.cycle_run_id === 'string'
+    && typeof summary.ok === 'boolean'
+    && typeof summary.status === 'string'
+    && typeof summary.failed_measurements_count === 'number'
+    && Number.isFinite(summary.failed_measurements_count)
+    && summary.failed_measurements_count >= 0
+    && (summary.measurement_records_count === undefined
+      || (typeof summary.measurement_records_count === 'number'
+        && Number.isFinite(summary.measurement_records_count)
+        && summary.measurement_records_count >= 0))
+    && (summary.successful_measurements_count === undefined
+      || (typeof summary.successful_measurements_count === 'number'
+        && Number.isFinite(summary.successful_measurements_count)
+        && summary.successful_measurements_count >= 0))
+}
+
+function _is_station_route(method: string, path: string): boolean {
+  if (method === 'GET') {
+    return [
+      `${STATION_API_PREFIX}/discovery`,
+      `${STATION_API_PREFIX}/status`,
+      `${STATION_API_PREFIX}/system`,
+      `${STATION_API_PREFIX}/data/recent?limit=20`,
+      `${STATION_API_PREFIX}/config/cycles`,
+      `${STATION_API_PREFIX}/config/devices`,
+      `${STATION_API_PREFIX}/config/points`,
+      `${STATION_API_PREFIX}/config/setups`,
+      `${STATION_API_PREFIX}/devices/discovered`,
+    ].includes(path)
+  }
+  return method === 'POST'
+    && /^\/api\/v1\/cycles\/(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+\/run$/.test(path)
+}
+
+function _request_via_bridge(
+  base_url: string,
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<StationBridgeResponse> {
+  const bridge = window.GeosyncStationBridge
+  if (!bridge) return Promise.reject(new Error('Android-сетевой мост недоступен.'))
+
+  const request_id = `station-${++next_request_id}`
+  window.__geosyncStationResponse ??= (response_id, status, response_body) => {
+    const pending = pending_requests.get(response_id)
+    if (!pending) return
+    clearTimeout(pending.timeout_id)
+    pending_requests.delete(response_id)
+    pending.resolve({ status, body: response_body })
+  }
+
+  return new Promise((resolve, reject) => {
+    const timeout_id = setTimeout(() => {
+      pending_requests.delete(request_id)
+      reject(new Error('Истекло время ожидания ответа станции.'))
+    }, 660_000)
+    pending_requests.set(request_id, { resolve, reject, timeout_id })
+    try {
+      bridge.request(
+        request_id,
+        base_url,
+        token,
+        method,
+        path,
+        body === undefined ? '' : JSON.stringify(body),
+      )
+    } catch (error) {
+      clearTimeout(timeout_id)
+      pending_requests.delete(request_id)
+      reject(error instanceof Error ? error : new Error('Не удалось отправить запрос станции.'))
+    }
+  })
+}
+
+function _discover_via_bridge(): Promise<StationBridgeResponse> {
+  const bridge = window.GeosyncStationBridge
+  if (!bridge) return Promise.reject(new Error('Автопоиск станций доступен в APK.'))
+
+  const request_id = `station-${++next_request_id}`
+  window.__geosyncStationResponse ??= (response_id, status, response_body) => {
+    const pending = pending_requests.get(response_id)
+    if (!pending) return
+    clearTimeout(pending.timeout_id)
+    pending_requests.delete(response_id)
+    pending.resolve({ status, body: response_body })
+  }
+
+  return new Promise((resolve, reject) => {
+    const timeout_id = setTimeout(() => {
+      pending_requests.delete(request_id)
+      reject(new Error('Поиск станций завершился по тайм-ауту.'))
+    }, 10_000)
+    pending_requests.set(request_id, { resolve, reject, timeout_id })
+    try {
+      bridge.discover(request_id)
+    } catch (error) {
+      clearTimeout(timeout_id)
+      pending_requests.delete(request_id)
+      reject(error instanceof Error ? error : new Error('Не удалось начать поиск станций.'))
+    }
+  })
+}
+
+async function _read_response<T>(status: number, response_body: string): Promise<T> {
+  if (status === 0) {
+    throw new StationApiError(0, response_body || 'Не удалось связаться со станцией.')
+  }
+  let payload: unknown
+  try {
+    payload = response_body ? JSON.parse(response_body) : undefined
+  } catch {
+    throw new StationApiError(status, 'Станция вернула ответ не в формате JSON.')
+  }
+  if (status < 200 || status >= 300) {
+    const detail = typeof payload === 'object' && payload !== null
+      && 'detail' in payload && typeof payload.detail === 'string'
+      ? payload.detail
+      : `Ошибка API станции: HTTP ${status || 'нет соединения'}.`
+    throw new StationApiError(status, detail)
+  }
+  return payload as T
+}
+
+export async function station_request<T>(
+  connection: StationConnection,
+  path: string,
+  options: { method?: 'GET' | 'POST'; body?: unknown } = {},
+): Promise<T> {
+  const root_url = _normalize_base_url(connection.base_url)
+  const api_base_url = connection.api_base_url
+    ? _validate_api_base_url(connection.api_base_url, root_url)
+    : `${root_url}${STATION_API_PREFIX}`
+  const method = options.method ?? 'GET'
+  if (!_is_station_route(method, path)) {
+    throw new Error('Этот маршрут станции не разрешён клиентом.')
+  }
+  const api_path = path.slice(STATION_API_PREFIX.length)
+
+  if (window.GeosyncStationBridge) {
+    const response = await _request_via_bridge(
+      api_base_url,
+      connection.token,
+      method,
+      api_path,
+      options.body,
+    )
+    return _read_response<T>(response.status, response.body)
+  }
+
+  const dev_station_target = import.meta.env.DEV && import.meta.env.VITE_DEV_STATION_TARGET
+  if (!dev_station_target && new URL(api_base_url).origin !== window.location.origin) {
+    throw new Error(
+      'Веб-клиент не может обращаться к станции напрямую из-за CORS. Используйте APK '
+      + 'или настройте same-origin proxy.',
+    )
+  }
+  const request_url = dev_station_target ? `/station-api${api_path}` : `${api_base_url}${api_path}`
+  const headers: Record<string, string> = { Accept: 'application/json' }
+  if (connection.token && !api_path.endsWith('/discovery')) {
+    headers.Authorization = `Bearer ${connection.token}`
+  }
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json'
+
+  let response: Response
+  try {
+    response = await fetch(request_url, {
+      method,
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    })
+  } catch {
+    throw new Error('Не удалось связаться со станцией. Проверьте адрес и локальную сеть.')
+  }
+  return _read_response<T>(response.status, await response.text())
+}
+
+export function discover_station(connection: StationConnection): Promise<StationDiscovery> {
+  return station_request<StationDiscovery>(connection, `${STATION_API_PREFIX}/discovery`)
+    .then((result) => {
+      const base_url = _normalize_base_url(connection.base_url)
+      return {
+        ...result,
+        api_base_url: _validate_api_base_url(result.api_base_url, base_url),
+      }
+    })
+}
+
+export async function discover_local_stations(): Promise<DiscoveredStation[]> {
+  if (!window.GeosyncStationBridge) {
+    throw new Error('Автопоиск станций доступен только в Android APK.')
+  }
+  const response = await _discover_via_bridge()
+  const result = await _read_response<unknown>(response.status, response.body)
+  if (!Array.isArray(result) || !result.every(_is_discovered_station)) {
+    throw new Error('APK вернул некорректный список найденных станций.')
+  }
+  return result
+}
+
+export function read_station_status(connection: StationConnection): Promise<Record<string, unknown>> {
+  return station_request<Record<string, unknown>>(connection, `${STATION_API_PREFIX}/status`)
+}
+
+export function read_station_system(connection: StationConnection): Promise<Record<string, unknown>> {
+  return station_request<Record<string, unknown>>(connection, `${STATION_API_PREFIX}/system`)
+}
+
+async function _read_catalog_records(
+  connection: StationConnection,
+  path: string,
+  label: string,
+): Promise<Record<string, unknown>[]> {
+  const result = await station_request<unknown>(connection, path)
+  if (!Array.isArray(result) || !result.every(_is_record)) {
+    throw new Error(`Узел вернул некорректный список: ${label}.`)
+  }
+  return result
+}
+
+export async function read_station_devices(connection: StationConnection): Promise<StationDevice[]> {
+  const records = await _read_catalog_records(
+    connection,
+    `${STATION_API_PREFIX}/config/devices`,
+    'оборудование',
+  )
+  return records.map((record): StationDevice => {
+    if (typeof record.id !== 'string'
+      || typeof record.kind !== 'string'
+      || typeof record.name !== 'string'
+      || typeof record.enabled !== 'boolean'
+      || (record.driver !== undefined && typeof record.driver !== 'string')) {
+      throw new Error('Узел вернул устройство, не соответствующее контракту API.')
+    }
+    return {
+      id: record.id,
+      kind: record.kind,
+      name: record.name,
+      enabled: record.enabled,
+      ...(typeof record.driver === 'string' ? { driver: record.driver } : {}),
+    }
+  })
+}
+
+export async function read_station_points(connection: StationConnection): Promise<StationPoint[]> {
+  const records = await _read_catalog_records(
+    connection,
+    `${STATION_API_PREFIX}/config/points`,
+    'пункты',
+  )
+  return records.map((record): StationPoint => {
+    if (typeof record.id !== 'string') {
+      throw new Error('Узел вернул пункт без идентификатора.')
+    }
+    return { ...record, id: record.id }
+  })
+}
+
+export async function read_station_setups(connection: StationConnection): Promise<StationSetup[]> {
+  const result = await station_request<unknown>(
+    connection,
+    `${STATION_API_PREFIX}/config/setups`,
+  )
+  if (!_is_record(result)) {
+    throw new Error('Узел вернул некорректный список установок.')
+  }
+  return Object.entries(result).map(([setup_id, value]): StationSetup => {
+    if (!_is_record(value)) {
+      throw new Error('Узел вернул установку без параметров.')
+    }
+    return {
+      ...value,
+      id: typeof value.id === 'string' ? value.id : setup_id,
+    }
+  })
+}
+
+export async function read_station_discovered_devices(
+  connection: StationConnection,
+): Promise<StationDeviceDiscovery> {
+  const result = await station_request<unknown>(
+    connection,
+    `${STATION_API_PREFIX}/devices/discovered`,
+  )
+  if (!_is_record(result)
+    || typeof result.started !== 'boolean'
+    || typeof result.interval_seconds !== 'number'
+    || !Number.isFinite(result.interval_seconds)
+    || !Array.isArray(result.known_ports)
+    || !result.known_ports.every((port) => typeof port === 'string')
+    || !_is_record(result.detected)
+    || (result.last_scan !== null && typeof result.last_scan !== 'string')) {
+    throw new Error('Узел вернул некорректный статус обнаружения приборов.')
+  }
+  const detected = Object.entries(result.detected).map(([port, value]): StationDetectedDevice => {
+    if (!_is_record(value)
+      || typeof value.device_id !== 'string'
+      || (value.port !== undefined && typeof value.port !== 'string')
+      || (value.baud !== undefined
+        && (typeof value.baud !== 'number' || !Number.isFinite(value.baud)))
+      || (value.registered !== undefined && typeof value.registered !== 'boolean')
+      || (value.already_registered !== undefined && typeof value.already_registered !== 'boolean')) {
+      throw new Error('Узел вернул некорректное обнаруженное устройство.')
+    }
+    return {
+      device_id: value.device_id,
+      port: typeof value.port === 'string' ? value.port : port,
+      ...(typeof value.baud === 'number' ? { baud: value.baud } : {}),
+      ...(typeof value.registered === 'boolean' ? { registered: value.registered } : {}),
+      ...(typeof value.already_registered === 'boolean'
+        ? { already_registered: value.already_registered }
+        : {}),
+    }
+  })
+  return {
+    started: result.started,
+    interval_seconds: result.interval_seconds,
+    known_ports: result.known_ports,
+    detected,
+    last_scan: result.last_scan,
+  }
+}
+
+export async function read_station_cycles(connection: StationConnection): Promise<StationCycle[]> {
+  const result = await station_request<unknown>(connection, `${STATION_API_PREFIX}/config/cycles`)
+  if (!Array.isArray(result)) throw new Error('Станция вернула некорректный список циклов.')
+  const is_station_cycle = (item: unknown): item is StationCycle => {
+    if (typeof item !== 'object' || item === null) return false
+    const cycle = item as Record<string, unknown>
+    return typeof cycle.id === 'string'
+      && typeof cycle.name === 'string'
+      && (cycle.cycle_type === 'leica' || cycle.cycle_type === 'sensors')
+      && typeof cycle.enabled === 'boolean'
+      && (cycle.interval_seconds === undefined
+        || (typeof cycle.interval_seconds === 'number' && Number.isFinite(cycle.interval_seconds)))
+      && (cycle.device_id === undefined || typeof cycle.device_id === 'string')
+      && (cycle.setup_id === undefined || typeof cycle.setup_id === 'string')
+      && (cycle.face_mode === undefined || typeof cycle.face_mode === 'string')
+      && (cycle.point_ids === undefined
+        || (Array.isArray(cycle.point_ids) && cycle.point_ids.every((point_id) => typeof point_id === 'string')))
+      && (cycle.sensor_ids === undefined
+        || (Array.isArray(cycle.sensor_ids)
+          && cycle.sensor_ids.every((sensor_id) => typeof sensor_id === 'string')))
+      && (cycle.sensor_id === undefined || typeof cycle.sensor_id === 'string')
+  }
+  if (!result.every(is_station_cycle)) {
+    throw new Error('Станция вернула цикл, не соответствующий контракту Field_Node.')
+  }
+  return result
+}
+
+export async function read_station_recent_data(connection: StationConnection): Promise<StationRecentData> {
+  const result = await station_request<StationRecentData>(
+    connection,
+    `${STATION_API_PREFIX}/data/recent?limit=20`,
+  )
+  if (!result || !Array.isArray(result.records) || typeof result.count !== 'number') {
+    throw new Error('Станция вернула некорректный список последних записей.')
+  }
+  return result
+}
+
+export async function run_station_cycle(
+  connection: StationConnection,
+  cycle_id: string,
+): Promise<StationCycleRunResponse> {
+  if (!cycle_id.trim() || cycle_id === '.' || cycle_id === '..'
+    || cycle_id.includes('/') || cycle_id.includes('\\')
+    || /[\u0000-\u001f]/.test(cycle_id)) {
+    return Promise.reject(new Error('Идентификатор цикла содержит неподдерживаемые символы.'))
+  }
+  const response = await station_request<unknown>(
+    connection,
+    `${STATION_API_PREFIX}/cycles/${encodeURIComponent(cycle_id)}/run`,
+    {
+      method: 'POST',
+    },
+  )
+  if (!_is_cycle_run_response(response)) {
+    throw new Error('Станция вернула неполную сводку выполнения цикла.')
+  }
+  return response
+}

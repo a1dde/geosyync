@@ -1,10 +1,12 @@
 # GEOSYNC web client
 
-TypeScript and Vue. It reaches the backend API and nothing else: the application
-API, the instruments and the database are never contacted from the browser.
+TypeScript and Vue. Management screens use the GEOSYNC backend API. The
+«Узел» screen uses the Field_Node HTTP API; it does not connect to the database
+or instruments directly.
 
 ```
 frontend (this) -> backend API -> application API -> backend API -> database
+frontend / APK -> Field_Node station API -> station hardware and local storage
 ```
 
 ## Run
@@ -78,7 +80,8 @@ rather than hidden behind failing requests.
 Composition and order are a contract, defined once in `src/navigation.ts` and
 used by the router, the sidebar and the mobile bottom bar:
 
-Projects, Sensors, Points, Groups, Schedule (SETUP), then Measure (FIELD).
+Узел, Тахеометры, Датчики, Пункты, Группы и Расписание (SETUP), затем
+Цикл (FIELD).
 
 `tests/test_navigation.ts` fails if the order changes, if a tab is added or
 removed, or if a quarantined screen (Analyzer, Adjustment, Network Design, Field
@@ -89,8 +92,8 @@ changing the plan table and both interface mockups in the same step.
 
 | Screen / action | Backend endpoint | Operation | Application API | Mobile |
 |---|---|---|---|---|
-| Projects: instance state | `GET /version`, `GET /health/ready` | none (public) | — | cards in one column |
-| Projects: choose an object | `GET /api/projects/` | `read` | — | rows fill the width |
+| Узел: connect and load field context | `GET /api/v1/discovery`, `/status`, `/system`, `/config/{cycles,devices,points,setups}`, `/devices/discovered`, `/data/recent` | station Bearer token | Field_Node API | cards |
+| Узел: run a configured cycle | `POST /api/v1/cycles/{id}/run` | station Bearer token | Field_Node API | one-column cards |
 | Sensors: list connections and sensors | `GET /api/connections/`, `GET /api/sensors/` | `read` | — | cards, one per row |
 | Sensors: create or edit a connection | `POST`/`PUT /api/connections/` | `configure` | — | panel below the lists |
 | Sensors: create or edit a sensor | `POST`/`PUT /api/sensors/`, `GET /api/points/` | `configure` | — | panel below the lists |
@@ -104,10 +107,25 @@ changing the plan table and both interface mockups in the same step.
 | Schedule: create or edit a sequence | `POST`/`PUT /api/cycle_seq/` | `configure` | — | panel below the list |
 | Measure: run one cycle | `POST /api/measurements/run` | `measure` | `POST /measure` | single-column form, action in the bottom bar |
 | Measure: show the result | `GET /api/measurement-cycles/{id}` | `read` | — | cards with dN, dE, dH |
-
 Not yet built, and deliberately: the two-step point import
 (`/api/points/import/preview` and `/import/commit`), and creating or editing the
 remaining reference data. The endpoints exist; the screens do not.
+
+The «Узел» screen uses Field_Node's local HTTP API directly and keeps its
+connection details in session storage only. After the public discovery request,
+the client uses the station's returned `api_base_url` for all API calls. The APK
+uses Android NSD to find `_geosync._tcp` services and a restricted native bridge
+for API requests; plain HTTP is accepted only when the hostname resolves to
+local/private addresses. No station credentials are embedded in the APK.
+
+Field_Node does not provide CORS headers. The browser build can connect only
+when the station API is same-origin or is exposed through a same-origin reverse
+proxy whose discovery response also returns a same-origin `api_base_url`; it
+reports this limitation rather than sending credentials to a request the
+browser cannot complete. During development, set
+`VITE_DEV_STATION_TARGET` to use Vite's same-origin proxy. Production browser
+deployments need proxy configuration outside this static frontend; the APK
+connects directly.
 
 Points, connections, sensors, groups and sequences are the exception: each table
 carries the schema's own columns, and the right-hand panel writes them. Every
@@ -127,11 +145,14 @@ Measurement methods are the remaining gap: a sequence must name one, no screen
 creates them, so the New sequence button stays disabled and says why on a
 deployment that defines none.
 
-Choosing an object on the Projects screen sets a label for the session, and
-nothing more. A backend instance serves the one database its configuration
-names, so reaching another object means the administrative layer pointing the
-client at the instance that serves it. The screen says so, because a selection
-that looks like a switch but is not would be worse than no selection at all.
+The «Узел» screen comes first because it establishes the active field context.
+The former object list did not switch the backend database; that remains a
+deployment-level choice. The Field_Node API supplies station status, configured
+devices, sensors, points, setups and cycles, plus detected-device state. The
+client requests these sections separately rather than loading the aggregate
+configuration, and only exposes a safe subset of configured device fields. This
+station catalog does not replace the GEOSYNC project's full object or point
+catalog.
 
 ## Layout
 

@@ -1,8 +1,7 @@
 /**
- * The only way this client reaches anything.
+ * The management client talks only to the GEOSYNC backend.
  *
- * Everything goes to the backend API. The application API, the instruments and
- * the database are never contacted from the browser.
+ * Field_Node has a separate station client because it is the field runtime API.
  */
 
 import { get_operation_token } from './session'

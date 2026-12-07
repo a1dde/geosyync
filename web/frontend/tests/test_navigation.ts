@@ -8,7 +8,7 @@ import { NAVIGATION, NAV_GROUPS, get_items_in_group } from '@/navigation'
 import { routes } from '@/router'
 
 const EXPECTED_ORDER = [
-  'Объекты',
+  'Узел',
   'Тахеометры',
   'Датчики',
   'Пункты',
@@ -38,7 +38,7 @@ describe('navigation', () => {
   it('assigns the tabs to the SETUP and FIELD groups only', () => {
     expect(NAV_GROUPS).toEqual(['SETUP', 'FIELD'])
     expect(get_items_in_group('SETUP').map((item) => item.label)).toEqual([
-      'Объекты',
+      'Узел',
       'Тахеометры',
       'Датчики',
       'Пункты',
@@ -78,6 +78,13 @@ describe('navigation', () => {
   it('opens on the first tab', () => {
     const root = routes.find((route) => route.path === '/')
 
-    expect(root?.redirect).toBe(NAVIGATION[0]!.path)
+    expect(root?.redirect).toBe(
+      NAVIGATION[0]!.path,
+    )
+  })
+
+  it('redirects old object and station URLs to Field_Node', () => {
+    expect(routes.find((route) => route.path === '/projects')?.redirect).toBe('/field-node')
+    expect(routes.find((route) => route.path === '/station')?.redirect).toBe('/field-node')
   })
 })

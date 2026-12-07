@@ -1,21 +1,51 @@
 package app.geosyync.preview;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Insets;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.WindowInsets;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
 import android.widget.FrameLayout;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.json.JSONObject;
 
 public final class PreviewActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
+    private static final String STATION_SERVICE_TYPE = "_geosync._tcp.";
+    private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+    private final ExecutorService station_executor = Executors.newFixedThreadPool(2);
+    private StationBridge station_bridge;
 
     @Override
     public void onCreate(Bundle saved_state) {
@@ -37,6 +67,8 @@ public final class PreviewActivity extends Activity {
         web_view.getSettings().setDomStorageEnabled(true);
         web_view.getSettings().setAllowFileAccess(false);
         web_view.getSettings().setAllowContentAccess(false);
+        station_bridge = new StationBridge(web_view);
+        web_view.addJavascriptInterface(station_bridge, "GeosyncStationBridge");
         web_view.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -68,5 +100,336 @@ public final class PreviewActivity extends Activity {
         setContentView(viewport);
         viewport.requestApplyInsets();
         web_view.loadUrl("https://" + APP_HOST + "/index.html");
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (station_bridge != null) station_bridge.stop_discovery(false);
+        station_executor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private final class StationBridge {
+        private final WebView web_view;
+        private final Handler main_handler = new Handler(Looper.getMainLooper());
+        private final ArrayDeque<NsdServiceInfo> resolve_queue = new ArrayDeque<>();
+        private final Set<String> queued_services = new HashSet<>();
+        private final List<JSONObject> discovered_stations = new ArrayList<>();
+        private NsdManager nsd_manager;
+        private WifiManager.MulticastLock multicast_lock;
+        private NsdManager.DiscoveryListener discovery_listener;
+        private Runnable discovery_timeout;
+        private String discovery_request_id;
+        private boolean resolving_service;
+
+        StationBridge(WebView web_view) {
+            this.web_view = web_view;
+            nsd_manager = (NsdManager) getSystemService(Context.NSD_SERVICE);
+        }
+
+        @JavascriptInterface
+        public void request(String request_id, String base_url, String token,
+                String method, String path, String body) {
+            if (request_id == null || !request_id.matches("station-[0-9]+")) return;
+            station_executor.execute(() -> {
+                int status = 0;
+                String response_body;
+                HttpURLConnection connection = null;
+                try {
+                    String api_route = validate_request(base_url, method, path, body);
+                    URL request_url = new URL(base_url + path);
+                    connection = (HttpURLConnection) request_url.openConnection();
+                    connection.setRequestMethod(method);
+                    connection.setConnectTimeout(5000);
+                    connection.setReadTimeout(600000);
+                    connection.setInstanceFollowRedirects(false);
+                    connection.setRequestProperty("Accept", "application/json");
+                    if (!"/discovery".equals(api_route) && token != null && !token.trim().isEmpty()) {
+                        connection.setRequestProperty("Authorization", "Bearer " + token.trim());
+                    }
+                    if ("POST".equals(method)) {
+                        connection.setDoOutput(true);
+                        connection.setRequestProperty("Content-Type", "application/json");
+                        if (body != null && !body.isEmpty()) {
+                            byte[] request_body = body.getBytes(StandardCharsets.UTF_8);
+                            if (request_body.length > 65536) {
+                                throw new IOException("Слишком большой запрос к станции.");
+                            }
+                            try (java.io.OutputStream request_stream = connection.getOutputStream()) {
+                                request_stream.write(request_body);
+                            }
+                        }
+                    }
+                    status = connection.getResponseCode();
+                    InputStream response_stream = status >= 400
+                        ? connection.getErrorStream() : connection.getInputStream();
+                    response_body = response_stream == null ? "" : read_response(response_stream);
+                } catch (Exception error) {
+                    response_body = error.getMessage() == null
+                        ? "Не удалось выполнить запрос к станции." : error.getMessage();
+                } finally {
+                    if (connection != null) connection.disconnect();
+                }
+                final int result_status = status;
+                final String result_body = response_body;
+                web_view.post(() -> web_view.evaluateJavascript(
+                    "window.__geosyncStationResponse && window.__geosyncStationResponse("
+                        + JSONObject.quote(request_id) + "," + result_status + ","
+                        + JSONObject.quote(result_body) + ");",
+                    null));
+            });
+        }
+
+        @JavascriptInterface
+        public void discover(String request_id) {
+            if (request_id == null || !request_id.matches("station-[0-9]+")) return;
+            web_view.post(() -> start_discovery(request_id));
+        }
+
+        private void start_discovery(String request_id) {
+            if (nsd_manager == null) {
+                send_response(request_id, 503, "{\"detail\":\"Android NSD недоступен.\"}");
+                return;
+            }
+            if (discovery_listener != null) {
+                send_response(request_id, 409, "{\"detail\":\"Поиск станций уже выполняется.\"}");
+                return;
+            }
+            discovery_request_id = request_id;
+            resolve_queue.clear();
+            queued_services.clear();
+            discovered_stations.clear();
+            resolving_service = false;
+            WifiManager wifi_manager = (WifiManager) getApplicationContext()
+                .getSystemService(Context.WIFI_SERVICE);
+            if (wifi_manager != null) {
+                try {
+                    multicast_lock = wifi_manager.createMulticastLock("geosync-station-discovery");
+                    multicast_lock.setReferenceCounted(false);
+                    multicast_lock.acquire();
+                } catch (SecurityException error) {
+                    stop_discovery(false);
+                    send_response(request_id, 503,
+                        "{\"detail\":\"Нет разрешения на mDNS поиск в локальной сети.\"}");
+                    return;
+                }
+            }
+            discovery_listener = new NsdManager.DiscoveryListener() {
+                @Override
+                public void onDiscoveryStarted(String service_type) {
+                }
+
+                @Override
+                public void onServiceFound(NsdServiceInfo service_info) {
+                    if (!request_id.equals(discovery_request_id)
+                            || !STATION_SERVICE_TYPE.equals(service_info.getServiceType())
+                            || !queued_services.add(service_info.getServiceName())) return;
+                    resolve_queue.addLast(service_info);
+                    resolve_next_service(request_id);
+                }
+
+                @Override
+                public void onServiceLost(NsdServiceInfo service_info) {
+                }
+
+                @Override
+                public void onDiscoveryStopped(String service_type) {
+                }
+
+                @Override
+                public void onStartDiscoveryFailed(String service_type, int error_code) {
+                    if (!request_id.equals(discovery_request_id)) return;
+                    stop_discovery(false);
+                    send_response(request_id, 503,
+                        "{\"detail\":\"Не удалось начать поиск станций по mDNS.\"}");
+                }
+
+                @Override
+                public void onStopDiscoveryFailed(String service_type, int error_code) {
+                    if (!request_id.equals(discovery_request_id)) return;
+                    stop_discovery(false);
+                }
+            };
+            try {
+                nsd_manager.discoverServices(STATION_SERVICE_TYPE,
+                    NsdManager.PROTOCOL_DNS_SD, discovery_listener);
+                discovery_timeout = () -> stop_discovery(true);
+                main_handler.postDelayed(discovery_timeout, 5000);
+            } catch (IllegalArgumentException | IllegalStateException | SecurityException error) {
+                stop_discovery(false);
+                send_response(request_id, 503,
+                    "{\"detail\":\"Не удалось начать поиск станций по mDNS.\"}");
+            }
+        }
+
+        private void resolve_next_service(String request_id) {
+            if (!request_id.equals(discovery_request_id) || resolving_service
+                    || resolve_queue.isEmpty() || nsd_manager == null) return;
+            resolving_service = true;
+            NsdServiceInfo service_info = resolve_queue.removeFirst();
+            try {
+                nsd_manager.resolveService(service_info, new NsdManager.ResolveListener() {
+                    @Override
+                    public void onResolveFailed(NsdServiceInfo failed_service, int error_code) {
+                        if (!request_id.equals(discovery_request_id)) return;
+                        resolving_service = false;
+                        resolve_next_service(request_id);
+                    }
+
+                    @Override
+                    public void onServiceResolved(NsdServiceInfo resolved_service) {
+                        if (!request_id.equals(discovery_request_id)) return;
+                        InetAddress address = resolved_service.getHost();
+                        int port = resolved_service.getPort();
+                        if (address instanceof Inet4Address && port > 0 && port <= 65535) {
+                            String host = address.getHostAddress();
+                            JSONObject station = new JSONObject();
+                            try {
+                                station.put("service_name", resolved_service.getServiceName());
+                                station.put("host", host);
+                                station.put("port", port);
+                                station.put("base_url", "http://" + host + ":" + port);
+                                discovered_stations.add(station);
+                            } catch (org.json.JSONException ignored) {
+                                // The fixed primitive fields cannot fail JSON serialization.
+                            }
+                        }
+                        resolving_service = false;
+                        resolve_next_service(request_id);
+                    }
+                });
+            } catch (IllegalArgumentException | IllegalStateException error) {
+                if (!request_id.equals(discovery_request_id)) return;
+                resolving_service = false;
+                resolve_next_service(request_id);
+            }
+        }
+
+        private void stop_discovery(boolean return_results) {
+            String request_id = discovery_request_id;
+            discovery_request_id = null;
+            if (discovery_timeout != null) {
+                main_handler.removeCallbacks(discovery_timeout);
+                discovery_timeout = null;
+            }
+            if (discovery_listener != null) {
+                try {
+                    nsd_manager.stopServiceDiscovery(discovery_listener);
+                } catch (IllegalArgumentException | IllegalStateException | SecurityException ignored) {
+                    // Discovery may already have stopped after an NSD error.
+                }
+                discovery_listener = null;
+            }
+            resolve_queue.clear();
+            if (multicast_lock != null) {
+                if (multicast_lock.isHeld()) multicast_lock.release();
+                multicast_lock = null;
+            }
+            if (request_id != null && return_results) {
+                org.json.JSONArray result = new org.json.JSONArray();
+                for (JSONObject station : discovered_stations) result.put(station);
+                send_response(request_id, 200, result.toString());
+            }
+            discovered_stations.clear();
+        }
+
+        private void send_response(String request_id, int status, String body) {
+            web_view.post(() -> web_view.evaluateJavascript(
+                "window.__geosyncStationResponse && window.__geosyncStationResponse("
+                    + JSONObject.quote(request_id) + "," + status + ","
+                    + JSONObject.quote(body) + ");",
+                null));
+        }
+    }
+
+    private static String validate_request(String base_url, String method, String path, String body)
+            throws Exception {
+        if (base_url == null || base_url.length() > 512 || path == null || path.length() > 512) {
+            throw new IOException("Адрес станции недопустим.");
+        }
+        URI uri = new URI(base_url);
+        if (!("http".equals(uri.getScheme()) || "https".equals(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null
+                || uri.getPath() == null || !uri.getPath().endsWith("/api/v1")
+                || uri.getQuery() != null || uri.getFragment() != null) {
+            throw new IOException("api_base_url должен указывать на API /api/v1 станции.");
+        }
+        if ("http".equals(uri.getScheme()) && !is_private_address(uri.getHost())) {
+            throw new IOException("Незащищённый HTTP разрешён только для станции в локальной сети.");
+        }
+        String combined_path = uri.getPath() + path;
+        int query_index = combined_path.indexOf('?');
+        String route_path = query_index < 0 ? combined_path : combined_path.substring(0, query_index);
+        int api_prefix = route_path.lastIndexOf("/api/v1");
+        if (api_prefix < 0) throw new IOException("Маршрут станции недопустим.");
+        String api_route = route_path.substring(api_prefix + "/api/v1".length());
+        if (query_index >= 0) api_route += combined_path.substring(query_index);
+        boolean allowed_get = "GET".equals(method)
+            && ("/discovery".equals(api_route)
+                || "/status".equals(api_route)
+                || "/system".equals(api_route)
+                || "/data/recent?limit=20".equals(api_route)
+                || "/config/cycles".equals(api_route)
+                || "/config/devices".equals(api_route)
+                || "/config/points".equals(api_route)
+                || "/config/setups".equals(api_route)
+                || "/devices/discovered".equals(api_route));
+        boolean allowed_run = "POST".equals(method) && is_cycle_run_path(api_route);
+        if (!allowed_get && !allowed_run) {
+            throw new IOException("Маршрут или метод запроса к станции не разрешён.");
+        }
+        if (body != null && body.length() > 65536) {
+            throw new IOException("Слишком большой запрос к станции.");
+        }
+        return api_route;
+    }
+
+    private static boolean is_cycle_run_path(String path) throws Exception {
+        Matcher matcher = Pattern.compile("/cycles/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/run")
+            .matcher(path);
+        if (!matcher.matches()) return false;
+        String cycle_id = URLDecoder.decode(matcher.group(1), "UTF-8");
+        return !cycle_id.isEmpty() && !".".equals(cycle_id) && !"..".equals(cycle_id)
+            && cycle_id.indexOf('/') < 0 && cycle_id.indexOf('\\') < 0
+            && !cycle_id.matches(".*[\\x00-\\x1F].*");
+    }
+
+    private static boolean is_private_address(String hostname) throws IOException {
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(hostname);
+            if (addresses.length == 0) return false;
+            for (InetAddress address : addresses) {
+                if (!address.isSiteLocalAddress() && !address.isLoopbackAddress()
+                        && !address.isLinkLocalAddress() && !is_unique_local_ipv6(address)) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException error) {
+            throw new IOException("Не удалось определить локальный адрес станции.", error);
+        }
+    }
+
+    private static boolean is_unique_local_ipv6(InetAddress address) {
+        if (!(address instanceof java.net.Inet6Address)) return false;
+        byte[] address_bytes = address.getAddress();
+        return (address_bytes[0] & 0xFE) == 0xFC;
+    }
+
+    private static String read_response(InputStream input) throws IOException {
+        try (InputStream response_stream = input;
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[4096];
+            int total_bytes = 0;
+            int bytes_read;
+            while ((bytes_read = response_stream.read(buffer)) != -1) {
+                total_bytes += bytes_read;
+                if (total_bytes > MAX_RESPONSE_BYTES) {
+                    throw new IOException("Ответ станции превышает допустимый размер.");
+                }
+                output.write(buffer, 0, bytes_read);
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
     }
 }

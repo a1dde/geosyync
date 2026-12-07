@@ -8,7 +8,7 @@ import { NAVIGATION } from '@/navigation'
  * in the router without appearing in the navigation, and vice versa.
  */
 const views: Record<string, () => Promise<{ default: Component }>> = {
-  projects: () => import('@/views/projects_view.vue'),
+  field_node: () => import('@/views/station_view.vue'),
   connections: () => import('@/views/tachymeters_view.vue'),
   sensors: () => import('@/views/sensors_view.vue'),
   points: () => import('@/views/points_view.vue'),
@@ -39,6 +39,8 @@ function _build_route(name: string, path: string, label: string, group: string):
 
 export const routes: RouteRecordRaw[] = [
   { path: '/', redirect: NAVIGATION[0]!.path },
+  { path: '/projects', redirect: NAVIGATION[0]!.path },
+  { path: '/station', redirect: NAVIGATION[0]!.path },
   ...NAVIGATION.map((item) => _build_route(item.name, item.path, item.label, item.group)),
 ]
 

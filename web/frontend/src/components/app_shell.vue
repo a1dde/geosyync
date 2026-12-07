@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/client'
 import { get_access_mode } from '@/api/session'
@@ -14,6 +14,7 @@ const is_phone = use_media_query(PHONE_QUERY)
 const menu = ref<HTMLDetailsElement | null>(null)
 
 const access = computed(() => get_access_mode())
+const route = useRoute()
 
 function close_menu(restore_focus = false): void {
   if (!is_phone.value || !menu.value?.open) return
@@ -24,6 +25,26 @@ function close_menu(restore_focus = false): void {
 /** A lazily loaded screen shows a progress bar instead of a blank page. */
 const is_navigating = ref(false)
 const router = useRouter()
+watch(
+  () => route.name,
+  async (route_name, _previous, on_cleanup) => {
+    let is_current = true
+    on_cleanup(() => {
+      is_current = false
+    })
+    if (route_name == null || route_name === 'field_node') {
+      current_project.value = ''
+      return
+    }
+    try {
+      const project_name = await api.current_project()
+      if (is_current) current_project.value = project_name
+    } catch {
+      if (is_current) current_project.value = ''
+    }
+  },
+  { immediate: true },
+)
 router.beforeEach(() => {
   is_navigating.value = true
 })
@@ -33,14 +54,6 @@ router.afterEach(() => {
 })
 router.onError(() => {
   is_navigating.value = false
-})
-
-onMounted(() => {
-  void api.current_project().then((name) => {
-    current_project.value = name
-  }).catch(() => {
-    current_project.value = ''
-  })
 })
 </script>
 
@@ -85,11 +98,11 @@ onMounted(() => {
     </header>
 
     <main class="content" @pointerdown="close_menu()">
-      <p v-if="is_android_preview" class="notice access-notice">Режим просмотра. Данные и операции недоступны.</p>
-      <p v-else-if="access === 'blocked'" class="notice notice-error access-notice">
+      <p v-if="is_android_preview && $route.name !== 'field_node'" class="notice access-notice">Режим просмотра. Данные и операции центрального сервиса недоступны.</p>
+      <p v-else-if="access === 'blocked' && $route.name !== 'field_node'" class="notice notice-error access-notice">
         Доступ не подтверждён. Откройте GEOSYNC заново из системы управления объектами.
       </p>
-      <p v-else-if="access === 'dev-open'" class="notice access-notice dev-notice">
+      <p v-else-if="access === 'dev-open' && $route.name !== 'field_node'" class="notice access-notice dev-notice">
         Тестовый сеанс без подтверждения доступа.
       </p>
       <RouterView />

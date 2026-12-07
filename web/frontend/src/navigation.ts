@@ -19,7 +19,7 @@ export interface NavItem {
 }
 
 export const NAVIGATION: readonly NavItem[] = [
-  { name: 'projects', path: '/projects', label: 'Объекты', group: 'SETUP' },
+  { name: 'field_node', path: '/field-node', label: 'Узел', group: 'SETUP' },
   { name: 'connections', path: '/connections', label: 'Тахеометры', group: 'SETUP' },
   { name: 'sensors', path: '/sensors', label: 'Датчики', group: 'SETUP' },
   { name: 'points', path: '/points', label: 'Пункты', group: 'SETUP' },

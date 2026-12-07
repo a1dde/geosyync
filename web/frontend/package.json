@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "GEOSYNC web client. Talks to the backend API only.",
+  "description": "GEOSYNC web client with Field_Node station mode.",
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
