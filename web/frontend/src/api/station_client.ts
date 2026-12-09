@@ -1,3 +1,11 @@
+export type StationConfigSection = 'station' | 'connection' | 'wifi' | 'devices' | 'points' | 'setups' | 'cycles'
+
+export type StationCommandAction =
+  | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
+  | 'get_config_section' | 'get_device_config' | 'recent_data'
+  | 'patch_config' | 'update_config_section' | 'update_device_config'
+  | 'delete_measurements'
+
 export type StationConnection = {
   base_url: string
   api_base_url?: string
@@ -19,6 +27,14 @@ export type DiscoveredStation = {
   base_url: string
 }
 
+export type StationCycleSchedule = {
+  enabled: boolean
+  start_time?: string
+  end_time?: string
+  start_date?: string
+  end_date?: string
+}
+
 export type StationCycle = {
   id: string
   name: string
@@ -31,6 +47,7 @@ export type StationCycle = {
   point_ids?: string[]
   sensor_ids?: string[]
   sensor_id?: string
+  schedule?: StationCycleSchedule
 }
 
 export type StationDevice = {
@@ -120,6 +137,7 @@ type StationBridge = {
     body: string,
   ) => void
   discover: (request_id: string) => void
+  download: (request_id: string, base_url: string, token: string, path: string) => void
 }
 
 declare global {
@@ -262,22 +280,50 @@ function _is_cycle_run_response(response: unknown): response is StationCycleRunR
         && summary.successful_measurements_count >= 0))
 }
 
-function _is_station_route(method: string, path: string): boolean {
+function _is_station_route(method: string, path: string, body?: unknown): boolean {
   if (method === 'GET') {
+    const config_section = new RegExp(`^${STATION_API_PREFIX}/config/(station|connection|wifi|devices|points|setups|cycles)$`)
+    const recent_data = new RegExp(`^${STATION_API_PREFIX}/data/recent\\?limit=\\d+(?:&kind=(?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})+)?$`)
     return [
-      `${STATION_API_PREFIX}/discovery`,
-      `${STATION_API_PREFIX}/status`,
-      `${STATION_API_PREFIX}/system`,
-      `${STATION_API_PREFIX}/data/recent?limit=20`,
-      `${STATION_API_PREFIX}/config/cycles`,
-      `${STATION_API_PREFIX}/config/devices`,
-      `${STATION_API_PREFIX}/config/points`,
-      `${STATION_API_PREFIX}/config/setups`,
-      `${STATION_API_PREFIX}/devices/discovered`,
-    ].includes(path)
+      `${STATION_API_PREFIX}/discovery`, `${STATION_API_PREFIX}/status`,
+      `${STATION_API_PREFIX}/system`, `${STATION_API_PREFIX}/devices/discovered`,
+    ].includes(path) || config_section.test(path) || recent_data.test(path)
   }
-  return method === 'POST'
-    && /^\/api\/v1\/cycles\/(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+\/run$/.test(path)
+  const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
+  if (method === 'POST') {
+    return new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
+      || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
+        && _is_allowed_station_command(body))
+  }
+  return false
+}
+
+
+function _is_allowed_station_command(body: Record<string, unknown>): boolean {
+  const read_actions = new Set([
+    'status', 'system_info', 'devices', 'cycles', 'connection', 'queue', 'logs', 'get_config',
+    'get_config_section', 'get_device_config', 'recent_data',
+  ])
+  if (typeof body.action !== 'string') return false
+  if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
+  if (!_is_record(body.payload)) return false
+  if (body.action === 'delete_measurements') return Object.keys(body.payload).length === 0
+  if (body.action === 'patch_config') {
+    const section = body.payload.section
+    const item_id = body.payload.item_id
+    return ['station', 'connection', 'wifi', 'devices', 'points', 'setups', 'cycles'].includes(String(section))
+      && _is_record(body.payload.patch) && Object.keys(body.payload.patch).length > 0
+      && (['devices', 'points', 'cycles'].includes(String(section))
+        ? typeof item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(item_id) && item_id !== '.' && item_id !== '..'
+        : item_id === undefined || item_id === null || (typeof item_id === 'string' && item_id.length <= 128))
+  }
+  if (body.action === 'update_config_section') {
+    return ['station', 'connection', 'wifi', 'devices', 'points', 'setups', 'cycles'].includes(String(body.payload.section))
+      && (Array.isArray(body.payload.value) || _is_record(body.payload.value))
+  }
+  if (body.action === 'update_device_config') return _is_record(body.payload.device)
+  return false
 }
 
 function _request_via_bridge(
@@ -381,7 +427,7 @@ export async function station_request<T>(
     ? _validate_api_base_url(connection.api_base_url, root_url)
     : `${root_url}${STATION_API_PREFIX}`
   const method = options.method ?? 'GET'
-  if (!_is_station_route(method, path)) {
+  if (!_is_station_route(method, path, options.body)) {
     throw new Error('Этот маршрут станции не разрешён клиентом.')
   }
   const api_path = path.slice(STATION_API_PREFIX.length)
@@ -398,13 +444,18 @@ export async function station_request<T>(
   }
 
   const dev_station_target = import.meta.env.DEV && import.meta.env.VITE_DEV_STATION_TARGET
-  if (!dev_station_target && new URL(api_base_url).origin !== window.location.origin) {
+  const use_dev_proxy = Boolean(
+    dev_station_target && new URL(api_base_url).origin !== window.location.origin,
+  )
+  if (!use_dev_proxy && new URL(api_base_url).origin !== window.location.origin) {
     throw new Error(
       'Веб-клиент не может обращаться к станции напрямую из-за CORS. Используйте APK '
       + 'или настройте same-origin proxy.',
     )
   }
-  const request_url = dev_station_target ? `/station-api${api_path}` : `${api_base_url}${api_path}`
+  // The Vite proxy removes only `/station-api`. Keep the complete Field_Node
+  // route after it so `/station-api/api/v1/status` becomes `/api/v1/status`.
+  const request_url = use_dev_proxy ? `/station-api${path}` : `${api_base_url}${api_path}`
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (connection.token && !api_path.endsWith('/discovery')) {
     headers.Authorization = `Bearer ${connection.token}`
@@ -566,7 +617,7 @@ export async function read_station_discovered_devices(
     interval_seconds: result.interval_seconds,
     known_ports: result.known_ports,
     detected,
-    last_scan: result.last_scan,
+    last_scan: typeof result.last_scan === 'string' ? result.last_scan : null,
   }
 }
 
@@ -591,6 +642,14 @@ export async function read_station_cycles(connection: StationConnection): Promis
         || (Array.isArray(cycle.sensor_ids)
           && cycle.sensor_ids.every((sensor_id) => typeof sensor_id === 'string')))
       && (cycle.sensor_id === undefined || typeof cycle.sensor_id === 'string')
+      && (cycle.schedule === undefined || (
+        typeof cycle.schedule === 'object' && cycle.schedule !== null
+        && typeof (cycle.schedule as Record<string, unknown>).enabled === 'boolean'
+        && ['start_time', 'end_time', 'start_date', 'end_date'].every((field) => {
+          const value = (cycle.schedule as Record<string, unknown>)[field]
+          return value === undefined || typeof value === 'string'
+        })
+      ))
   }
   if (!result.every(is_station_cycle)) {
     throw new Error('Станция вернула цикл, не соответствующий контракту Field_Node.')
@@ -598,15 +657,99 @@ export async function read_station_cycles(connection: StationConnection): Promis
   return result
 }
 
-export async function read_station_recent_data(connection: StationConnection): Promise<StationRecentData> {
+export async function read_station_recent_data(
+  connection: StationConnection, limit = 20, kind?: string,
+): Promise<StationRecentData> {
+  const safe_limit = Math.max(1, Math.min(1000, Math.trunc(limit)))
+  const kind_query = kind ? `&kind=${encodeURIComponent(kind)}` : ''
   const result = await station_request<StationRecentData>(
     connection,
-    `${STATION_API_PREFIX}/data/recent?limit=20`,
+    `${STATION_API_PREFIX}/data/recent?limit=${safe_limit}${kind_query}`,
   )
   if (!result || !Array.isArray(result.records) || typeof result.count !== 'number') {
     throw new Error('Станция вернула некорректный список последних записей.')
   }
   return result
+}
+
+
+export async function read_station_config_section(
+  connection: StationConnection, section: StationConfigSection,
+): Promise<unknown> {
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`)
+}
+
+export async function run_station_command(
+  connection: StationConnection, action: StationCommandAction, payload: Record<string, unknown> = {},
+): Promise<unknown> {
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/command`, {
+    method: 'POST', body: { action, payload },
+  })
+}
+
+export async function patch_station_config(
+  connection: StationConnection,
+  section: StationConfigSection,
+  patch: Record<string, unknown>,
+  item_id?: string,
+): Promise<unknown> {
+  return run_station_command(connection, 'patch_config', {
+    section, ...(item_id ? { item_id } : {}), patch,
+  })
+}
+
+export async function delete_station_measurements(connection: StationConnection): Promise<unknown> {
+  return run_station_command(connection, 'delete_measurements')
+}
+
+export async function download_station_export(connection: StationConnection): Promise<string> {
+  const root_url = _normalize_base_url(connection.base_url)
+  const api_base_url = connection.api_base_url
+    ? _validate_api_base_url(connection.api_base_url, root_url)
+    : `${root_url}${STATION_API_PREFIX}`
+  if (window.GeosyncStationBridge) {
+    const bridge = window.GeosyncStationBridge
+    const request_id = `station-${++next_request_id}`
+    window.__geosyncStationResponse ??= (response_id, status, response_body) => {
+      const pending = pending_requests.get(response_id)
+      if (!pending) return
+      clearTimeout(pending.timeout_id)
+      pending_requests.delete(response_id)
+      pending.resolve({ status, body: response_body })
+    }
+    const response = await new Promise<StationBridgeResponse>((resolve, reject) => {
+      const timeout_id = setTimeout(() => {
+        pending_requests.delete(request_id)
+        reject(new Error('Истекло время ожидания экспорта станции.'))
+      }, 660_000)
+      pending_requests.set(request_id, { resolve, reject, timeout_id })
+      bridge.download(request_id, api_base_url, connection.token, '/data/export')
+    })
+    const download_result = await _read_response<{ message?: string }>(response.status, response.body)
+    return download_result.message ?? 'Архив отправлен в загрузки Android.'
+  }
+  const dev_station_target = import.meta.env.DEV && import.meta.env.VITE_DEV_STATION_TARGET
+  const use_dev_proxy = Boolean(
+    dev_station_target && new URL(api_base_url).origin !== window.location.origin,
+  )
+  if (!use_dev_proxy && new URL(api_base_url).origin !== window.location.origin) {
+    throw new Error('Для скачивания архива в браузере требуется same-origin proxy; используйте APK.')
+  }
+  const export_url = use_dev_proxy
+    ? `/station-api${STATION_API_PREFIX}/data/export`
+    : `${api_base_url}/data/export`
+  const response = await fetch(export_url, {
+    headers: { Authorization: `Bearer ${connection.token}`, Accept: 'application/zip' },
+  })
+  if (!response.ok) throw new StationApiError(response.status, await response.text())
+  const blob = await response.blob()
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = 'geosync-export.zip'
+  anchor.click()
+  URL.revokeObjectURL(url)
+  return 'Архив geosync-export.zip подготовлен для скачивания.'
 }
 
 export async function run_station_cycle(
@@ -629,4 +772,63 @@ export async function run_station_cycle(
     throw new Error('Станция вернула неполную сводку выполнения цикла.')
   }
   return response
+}
+
+
+function _validate_station_id(value: string, label: string): string {
+  if (!value.trim() || value === '.' || value === '..' || value.includes('/') || value.includes('\\')
+    || /[\u0000-\u001f]/.test(value)) {
+    throw new Error(`${label} содержит неподдерживаемые символы.`)
+  }
+  return encodeURIComponent(value)
+}
+
+export async function learn_station_point(
+  connection: StationConnection,
+  device_id: string,
+  payload: { point_id: string; setup_id?: string; face_mode: string; use_atr: boolean; point_name?: string; numeric_id?: number; create_if_missing?: boolean },
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/learn`, {
+    method: 'POST', body: payload,
+  })
+}
+
+export async function measure_station_point(
+  connection: StationConnection,
+  device_id: string,
+  payload: { point_ids: string[]; setup_id?: string; face_mode: string; use_atr: boolean; allow_single_face: boolean },
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/measure`, {
+    method: 'POST', body: payload,
+  })
+}
+
+export async function patch_station_cycle(
+  connection: StationConnection,
+  cycle_id: string,
+  patch: { schedule: StationCycleSchedule },
+): Promise<unknown> {
+  _validate_station_id(cycle_id, 'ID цикла')
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/command`, {
+    method: 'POST',
+    body: { action: 'patch_config', payload: { section: 'cycles', item_id: cycle_id, patch } },
+  })
+}
+
+export async function read_station_logs(
+  connection: StationConnection,
+  lines = 100,
+): Promise<string> {
+  const safe_lines = Math.max(1, Math.min(1000, Math.trunc(lines)))
+  const response = await station_request<unknown>(connection, `${STATION_API_PREFIX}/command`, {
+    method: 'POST', body: { action: 'logs', payload: { lines: safe_lines } },
+  })
+  if (!_is_record(response) || !_is_record(response.result)
+    || !Array.isArray(response.result.lines)
+    || !response.result.lines.every((line) => typeof line === 'string')) {
+    throw new Error('Станция вернула некорректный вывод журнала.')
+  }
+  return response.result.lines.join('\n') || 'Журнал пуст.'
 }

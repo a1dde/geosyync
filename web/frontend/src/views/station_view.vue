@@ -3,9 +3,18 @@ import { computed, onMounted, ref } from 'vue'
 
 import {
   clear_station_connection,
+  delete_station_measurements,
+  download_station_export,
   discover_local_stations,
   discover_station,
   load_station_connection,
+  learn_station_point,
+  measure_station_point,
+  read_station_logs,
+  read_station_config_section,
+  run_station_command,
+  patch_station_config,
+  patch_station_cycle,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -18,6 +27,8 @@ import {
   save_station_connection,
   StationApiError,
   type StationConnection,
+  type StationConfigSection,
+  type StationCommandAction,
   type StationCycle,
   type StationCycleRunResult,
   type StationDevice,
@@ -29,6 +40,7 @@ import {
   type StationRecord,
 } from '@/api/station_client'
 import PageHeader from '@/components/page_header.vue'
+import StationResultPanel from '@/components/station_result_panel.vue'
 
 const connection = ref<StationConnection>({ base_url: '', token: '' })
 const discovery = ref<StationDiscovery | null>(null)
@@ -44,6 +56,22 @@ const connection_error = ref('')
 const action_message = ref('')
 const cycle_outcome = ref<StationCycleRunResult | null>(null)
 const cycle_refresh_warning = ref('')
+const operation_result = ref<unknown | null>(null)
+const operation_result_title = ref('Результат API')
+const operation_result_is_console = ref(false)
+const selected_device_id = ref('')
+const selected_point_id = ref('')
+const selected_setup_id = ref('')
+const manual_face_mode = ref('per_point_two_face')
+const manual_use_atr = ref(true)
+const manual_busy = ref(false)
+const schedule_drafts = ref<Record<string, {
+  enabled: boolean
+  start_time: string
+  end_time: string
+  start_date: string
+  end_date: string
+}>>({})
 const nearby_stations = ref<DiscoveredStation[]>([])
 const nearby_stations_error = ref('')
 const is_loading = ref(false)
@@ -51,6 +79,224 @@ const is_discovering = ref(false)
 const running_cycle_id = ref('')
 const is_connected = ref(false)
 const has_native_bridge = Boolean(window.GeosyncStationBridge)
+const command_busy = ref(false)
+const config_busy = ref(false)
+const config_section = ref<StationConfigSection>('cycles')
+const config_section_data = ref<unknown | null>(null)
+const config_item_id = ref('')
+const config_field = ref('')
+const config_patch_value = ref('{}')
+const config_message = ref('')
+const recent_limit = ref('50')
+const log_lines = ref('200')
+const recent_kind = ref('')
+const learn_point_name = ref('')
+const learn_numeric_id = ref('')
+const learn_create_if_missing = ref(false)
+
+type ResectionRow = {
+  id: string
+  event_id: string
+  northing: string
+  easting: string
+  height: string
+  instrument_height_m: string
+  reflector_height_m: string
+}
+
+type ResectionResult = {
+  northing: number
+  easting: number
+  height: number
+  zerodir_rad: number
+  zerodir_deg: number
+  rms_mm: number
+  iterations: number
+  point_count: number
+}
+
+const learn_records = ref<StationRecord[]>([])
+const resection_rows = ref<ResectionRow[]>([new_resection_row(), new_resection_row(), new_resection_row()])
+const resection_busy = ref(false)
+const resection_result = ref<ResectionResult | null>(null)
+const resection_message = ref('')
+const active_station_tab = ref<'operation' | 'resection' | 'config'>('operation')
+
+function new_resection_row(): ResectionRow {
+  return { id: `resection-${Math.random().toString(36).slice(2)}`, event_id: '', northing: '', easting: '', height: '', instrument_height_m: '', reflector_height_m: '0' }
+}
+
+function finite_input(value: string, label: string): number {
+  const parsed = Number(value)
+  if (!value.trim() || !Number.isFinite(parsed)) throw new Error(`Проверьте поле «${label}».`)
+  return parsed
+}
+
+function wrap_angle(value: number): number {
+  const full = 2 * Math.PI
+  return ((value % full) + full) % full
+}
+
+function solve_linear_system(matrix: number[][], vector: number[]): number[] {
+  const n = vector.length
+  const a = matrix.map((row, index) => [...row, vector[index]])
+  for (let column = 0; column < n; column += 1) {
+    let pivot = column
+    for (let row = column + 1; row < n; row += 1) {
+      if (Math.abs(a[row][column]) > Math.abs(a[pivot][column])) pivot = row
+    }
+    if (Math.abs(a[pivot][column]) < 1e-10) throw new Error('Фиксированные точки расположены почти на одной линии или геометрия засечки недостаточна.')
+    ;[a[column], a[pivot]] = [a[pivot], a[column]]
+    const divisor = a[column][column]
+    for (let j = column; j <= n; j += 1) a[column][j] /= divisor
+    for (let row = 0; row < n; row += 1) {
+      if (row === column) continue
+      const factor = a[row][column]
+      for (let j = column; j <= n; j += 1) a[row][j] -= factor * a[column][j]
+    }
+  }
+  return a.map((row) => row[n])
+}
+
+function calculate_resection(): void {
+  resection_message.value = ''
+  resection_result.value = null
+  try {
+    const observations = resection_rows.value.map((row) => {
+      const record = learn_records.value.find((item) => String(item.event_id ?? '') === row.event_id)
+      if (!record) throw new Error('Для каждой строки выберите сохранённую запись Learn.')
+      if (record.ok !== true) throw new Error(`Learn для ${record.point_name ?? record.point_id ?? 'точки'} завершился с ошибкой.`)
+      const hz = Number(record.hz_rad)
+      const v = Number(record.v_rad)
+      const distance = Number(record.slope_distance_m)
+      if (![hz, v, distance].every(Number.isFinite) || distance <= 0 || v <= 0 || v >= Math.PI) {
+        throw new Error(`В записи Learn ${record.point_name ?? record.point_id ?? ''} нет корректного угла или наклонного расстояния.`)
+      }
+      return {
+        point_id: String(record.point_id ?? ''),
+        northing: finite_input(row.northing, 'N фиксированной точки'),
+        easting: finite_input(row.easting, 'E фиксированной точки'),
+        height: finite_input(row.height, 'H фиксированной точки'),
+        instrument_height_m: finite_input(row.instrument_height_m, 'Высота прибора'),
+        reflector_height_m: finite_input(row.reflector_height_m || '0', 'Высота отражателя'),
+        hz, v, distance,
+        horizontal: distance * Math.sin(v),
+        vertical: distance * Math.cos(v),
+      }
+    })
+    if (observations.length < 3) throw new Error('Для расчёта выберите не менее трёх фиксированных точек.')
+    if (new Set(observations.map((item) => item.point_id)).size !== observations.length) throw new Error('Одна и та же точка Learn выбрана несколько раз. Выберите разные фиксированные точки.')
+
+    // Initial plan position from the linearized trilateration equations.
+    const first = observations[0]
+    const normal = [[0, 0], [0, 0]]
+    const rhs = [0, 0]
+    for (const item of observations.slice(1)) {
+      const a = 2 * (item.northing - first.northing)
+      const b = 2 * (item.easting - first.easting)
+      const c = item.northing ** 2 + item.easting ** 2 - first.northing ** 2 - first.easting ** 2
+        - (item.horizontal ** 2 - first.horizontal ** 2)
+      normal[0][0] += a * a; normal[0][1] += a * b
+      normal[1][0] += a * b; normal[1][1] += b * b
+      rhs[0] += a * c; rhs[1] += b * c
+    }
+    const [initial_n, initial_e] = solve_linear_system(normal, rhs)
+    const orientation_sin = observations.reduce((sum, item) => sum + Math.sin(item.hz - Math.atan2(item.easting - initial_e, item.northing - initial_n)), 0)
+    const orientation_cos = observations.reduce((sum, item) => sum + Math.cos(item.hz - Math.atan2(item.easting - initial_e, item.northing - initial_n)), 0)
+    const initial_orientation = Math.atan2(orientation_sin, orientation_cos)
+    const initial_h = observations.reduce((sum, item) => sum + item.height + item.reflector_height_m
+      - item.instrument_height_m - item.vertical, 0) / observations.length
+    let parameters = [initial_n, initial_e, initial_h, initial_orientation]
+
+    const residuals = (values: number[]): number[] => observations.flatMap((item) => {
+      const angle = item.hz - values[3]
+      return [
+        item.northing - values[0] - item.horizontal * Math.cos(angle),
+        item.easting - values[1] - item.horizontal * Math.sin(angle),
+        item.height + item.reflector_height_m - values[2] - item.instrument_height_m - item.vertical,
+      ]
+    })
+    let iterations = 0
+    for (; iterations < 30; iterations += 1) {
+      const base = residuals(parameters)
+      const jacobian = parameters.map((value, column) => {
+        const step = column === 3 ? 1e-7 : 1e-4
+        const shifted = [...parameters]
+        shifted[column] = value + step
+        const changed = residuals(shifted)
+        return changed.map((entry, index) => (entry - base[index]) / step)
+      })
+      const normal_matrix = Array.from({ length: 4 }, () => [0, 0, 0, 0])
+      const normal_vector = [0, 0, 0, 0]
+      for (let row = 0; row < base.length; row += 1) {
+        for (let i = 0; i < 4; i += 1) {
+          normal_vector[i] -= jacobian[i][row] * base[row]
+          for (let j = 0; j < 4; j += 1) normal_matrix[i][j] += jacobian[i][row] * jacobian[j][row]
+        }
+      }
+      const delta = solve_linear_system(normal_matrix, normal_vector)
+      parameters = parameters.map((value, index) => value + delta[index])
+      if (Math.hypot(...delta.slice(0, 3), delta[3] * 10) < 1e-8) { iterations += 1; break }
+    }
+    const final_residuals = residuals(parameters)
+    const rms = Math.sqrt(final_residuals.reduce((sum, value) => sum + value * value, 0) / final_residuals.length)
+    if (!parameters.every(Number.isFinite) || !Number.isFinite(rms) || rms > 0.05) {
+      throw new Error(`Расчёт не сошёлся или невязки превышают 50 мм (${(rms * 1000).toFixed(1)} мм). Проверьте координаты, высоты, Learn и геометрию точек.`)
+    }
+    resection_result.value = {
+      northing: parameters[0], easting: parameters[1], height: parameters[2],
+      zerodir_rad: wrap_angle(parameters[3]), zerodir_deg: wrap_angle(parameters[3]) * 180 / Math.PI,
+      rms_mm: rms * 1000, iterations, point_count: observations.length,
+    }
+  } catch (error) {
+    resection_message.value = error instanceof Error ? error.message : 'Не удалось выполнить расчёт стояния.'
+  }
+}
+
+async function load_learn_records(): Promise<void> {
+  if (command_busy.value || config_busy.value || manual_busy.value || resection_busy.value || running_cycle_id.value) return
+  resection_busy.value = true
+  resection_message.value = ''
+  try {
+    const data = await read_station_recent_data(connection.value, 1000, 'learn')
+    learn_records.value = data.records.filter((record) => record.kind === 'learn' && record.ok === true)
+    if (!learn_records.value.length) resection_message.value = 'Успешных записей Learn пока нет. Сначала выполните Learn для фиксированных точек.'
+  } catch (error) {
+    resection_message.value = error instanceof Error ? error.message : 'Не удалось загрузить записи Learn.'
+  } finally { resection_busy.value = false }
+}
+
+function resection_record_changed(row: ResectionRow): void {
+  const record = learn_records.value.find((item) => String(item.event_id ?? '') === row.event_id)
+  if (!record) return
+  const point = typeof record.point_snapshot === 'object' && record.point_snapshot !== null
+    ? record.point_snapshot as Record<string, unknown> : {}
+  const setup = typeof record.setup_snapshot === 'object' && record.setup_snapshot !== null
+    ? record.setup_snapshot as Record<string, unknown> : {}
+  if (row.northing === '' && Number.isFinite(Number(point.northing))) row.northing = String(point.northing)
+  if (row.easting === '' && Number.isFinite(Number(point.easting))) row.easting = String(point.easting)
+  if (row.height === '' && Number.isFinite(Number(point.height))) row.height = String(point.height)
+  row.instrument_height_m = String(Number(setup.instrument_height_m ?? 0))
+  row.reflector_height_m = String(Number(point.reflector_height_m ?? 0))
+  resection_result.value = null
+}
+
+async function apply_resection_to_setup(): Promise<void> {
+  const result = resection_result.value
+  if (!result || !selected_setup_id.value || config_busy.value || command_busy.value || manual_busy.value) return
+  if (!window.confirm(`Записать рассчитанное стояние в Setup ${selected_setup_id.value}?\nN=${result.northing.toFixed(4)}\nE=${result.easting.toFixed(4)}\nH=${result.height.toFixed(4)}\nzerodir=${result.zerodir_rad.toFixed(8)} rad`)) return
+  config_busy.value = true
+  resection_message.value = ''
+  try {
+    const patch = { northing: result.northing, easting: result.easting, height: result.height, zerodir_rad: result.zerodir_rad }
+    const response = await patch_station_config(connection.value, 'setups', patch, selected_setup_id.value)
+    resection_message.value = 'Координаты и ориентировка сохранены в Setup через PATCH.'
+    await refresh_station()
+    set_operation_result(`Расчёт стояния → PATCH ${selected_setup_id.value}`, unwrap_result(response))
+  } catch (error) {
+    resection_message.value = error instanceof Error ? error.message : 'Не удалось записать координаты в Setup.'
+  } finally { config_busy.value = false }
+}
 
 const manager_rows = computed(() => {
   const managers = status.value?.managers
@@ -70,6 +316,17 @@ const pending_sync = computed(() => {
   if (typeof storage !== 'object' || storage === null) return null
   const pending = (storage as Record<string, unknown>).pending_sync
   return typeof pending === 'number' ? pending : null
+})
+
+const next_cycle_runs = computed<Record<string, string>>(() => {
+  const managers = status.value?.managers
+  if (typeof managers !== 'object' || managers === null) return {}
+  const cycle_manager = (managers as Record<string, unknown>).cycles
+  if (typeof cycle_manager !== 'object' || cycle_manager === null) return {}
+  const next_runs = (cycle_manager as Record<string, unknown>).next_runs
+  return typeof next_runs === 'object' && next_runs !== null
+    ? next_runs as Record<string, string>
+    : {}
 })
 
 const system_os = computed(() => {
@@ -107,12 +364,77 @@ const instrument_devices = computed(() =>
 )
 
 const detected_devices = computed(() => device_discovery.value?.detected ?? [])
+const selected_point_exists = computed(() => points.value.some((point) => point.id === selected_point_id.value))
 
 const sensor_devices = computed(() =>
   devices.value.filter((device) =>
     !['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
   ),
 )
+
+const config_entries = computed<Array<{ id: string; value: Record<string, unknown> }>>(() => {
+  const raw = config_section_data.value
+  if (Array.isArray(raw)) return raw.filter((item) => typeof item === 'object' && item !== null)
+    .map((item) => ({ id: String((item as Record<string, unknown>).id ?? ''), value: item as Record<string, unknown> }))
+  if (typeof raw !== 'object' || raw === null) return []
+  const record = raw as Record<string, unknown>
+  if (config_section.value === 'setups') {
+    return Object.entries(record).filter(([, value]) => typeof value === 'object' && value !== null)
+      .map(([id, value]) => ({ id, value: value as Record<string, unknown> }))
+  }
+  return [{ id: '', value: record }]
+})
+
+const selected_config_entry = computed(() => config_entries.value.find((entry) => entry.id === config_item_id.value)
+  ?? config_entries.value[0] ?? null)
+
+const config_field_options = computed(() => {
+  const documented: Record<StationConfigSection, string[]> = {
+    cycles: ['name', 'enabled', 'interval_seconds', 'schedule', 'schedule.enabled', 'schedule.start_time', 'schedule.end_time', 'schedule.start_date', 'schedule.end_date', 'device_id', 'point_ids', 'face_mode', 'setup_id', 'cycle_type', 'sensor_ids'],
+    devices: ['kind', 'name', 'enabled', 'driver', 'connection', 'options'],
+    points: ['numeric_id', 'name', 'northing', 'easting', 'height', 'reflector_height_m', 'lens_shift_mm', 'learn_only'],
+    setups: ['name', 'northing', 'easting', 'height', 'zerodir_rad', 'instrument_height_m', 'point_ids', 'save_raw_data', 'park_after_cycle'],
+    station: ['station_id', 'station_name', 'data_dir', 'data_format', 'log_level', 'api_host', 'api_port', 'http_api_host', 'http_api_port', 'api_token'],
+    connection: ['server_host', 'server_port', 'server_token', 'server_reconnect_seconds', 'heartbeat_interval'],
+    wifi: ['enabled', 'ssid', 'password', 'interface', 'ip_address', 'gateway', 'netmask'],
+  }
+  const connection_fields = ['server_host', 'server_port', 'server_token', 'server_reconnect_seconds', 'heartbeat_interval']
+  const existing = selected_config_entry.value ? Object.keys(selected_config_entry.value.value).filter((key) => key !== 'id'
+    && !(config_section.value === 'station' && connection_fields.includes(key))) : []
+  return [...new Set([...existing, ...documented[config_section.value]])]
+})
+
+const config_field_help = computed(() => {
+  const help: Record<string, string> = {
+    enabled: 'Включает или отключает элемент / цикл.', name: 'Человекочитаемое название объекта.',
+    interval_seconds: 'Интервал автоматического запуска цикла, секунды.',
+    schedule: 'Полный объект расписания JSON. Временные границы и календарные границы задаются парами.',
+    'schedule.enabled': 'Включает или отключает независимые ограничения времени и дней месяца.',
+    'schedule.start_time': 'Локальное время начала ежедневного окна, HH:MM; указывается вместе с end_time.',
+    'schedule.end_time': 'Окончание окна, HH:MM, граница не включается. Время через полночь поддерживается.',
+    'schedule.start_date': 'Начальный день месяца, DD.MM.YYYY; используется номер дня месяца.',
+    'schedule.end_date': 'Конечный день месяца, DD.MM.YYYY; используется номер дня месяца.',
+    face_mode: 'Режим круга: face_i, face_ii или per_point_two_face.',
+    device_id: 'ID тахеометра, назначенного циклу.', point_ids: 'JSON-массив Point ID, измеряемых циклом.',
+    setup_id: 'ID установки (Setup), используемой для измерений.', cycle_type: 'Тип цикла: leica или sensors.',
+    sensor_ids: 'JSON-массив ID датчиков.', northing: 'Северная координата, метры.', easting: 'Восточная координата, метры.',
+    height: 'Высота, метры.', reflector_height_m: 'Высота отражателя, метры.', lens_shift_mm: 'Поправка смещения линзы, миллиметры.',
+    numeric_id: 'Числовой ID точки в тахеометре.', zerodir_rad: 'Ориентировка нулевого направления, радианы.',
+    instrument_height_m: 'Высота прибора, метры.', park_after_cycle: 'Парковать тахеометр после измерительных операций; ручной Learn не паркует прибор.',
+    save_raw_data: 'Сохранять исходные RAW GeoCOM-обмены в Measurements и Learn.',
+    connection: 'Параметры подключения устройства в формате JSON-объекта.', options: 'Дополнительные опции устройства в формате JSON-объекта.',
+    serial_port: 'Последовательный порт, например /dev/ttyUSB0.', baud: 'Скорость последовательного порта.',
+    host: 'Адрес TCP-хоста.', port: 'TCP-порт.', initialize: 'Выполнять инициализацию прибора при подключении.',
+    station_name: 'Название станции.', log_level: 'Уровень журналирования: DEBUG, INFO, WARNING, ERROR.',
+    server_host: 'Адрес сервера синхронизации.', server_port: 'Порт сервера синхронизации.',
+    server_reconnect_seconds: 'Пауза между переподключениями к серверу, секунды.', heartbeat_interval: 'Интервал heartbeat, секунды.',
+    data_dir: 'Каталог хранения данных станции.', data_format: 'Формат хранения: json или csv.',
+    api_host: 'Адрес привязки legacy API.', api_port: 'Порт legacy API.', http_api_host: 'Адрес привязки HTTP API.',
+    http_api_port: 'Порт HTTP API.', api_token: 'Токен доступа к локальному API.', server_token: 'Токен синхронизации с сервером.',
+    interface: 'Сетевой интерфейс Wi-Fi.', ip_address: 'Локальный IP-адрес Wi-Fi-интерфейса станции.', type: 'Тип подключения: serial или tcp.',
+  }
+  return help[config_field.value] ?? 'Введите новое значение в формате JSON. Для строк используйте кавычки, для чисел — без кавычек.'
+})
 
 function format_bytes(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
@@ -172,6 +494,57 @@ function cycle_sensor_ids(cycle: StationCycle): string[] {
   ])]
 }
 
+function ensure_cycle_schedule_drafts(items: StationCycle[], force = false): void {
+  const drafts = { ...schedule_drafts.value }
+  for (const cycle of items) {
+    if (drafts[cycle.id] && !force) continue
+    drafts[cycle.id] = {
+      enabled: cycle.schedule?.enabled ?? false,
+      start_time: cycle.schedule?.start_time ?? '',
+      end_time: cycle.schedule?.end_time ?? '',
+      start_date: cycle.schedule?.start_date ?? '',
+      end_date: cycle.schedule?.end_date ?? '',
+    }
+  }
+  schedule_drafts.value = drafts
+}
+
+function format_cycle_schedule(cycle: StationCycle): string {
+  const schedule = cycle.schedule
+  if (!schedule?.enabled) return 'Расписание выключено'
+  const parts: string[] = []
+  if (schedule.start_date && schedule.end_date) {
+    const first_day = schedule.start_date.slice(0, 2)
+    const last_day = schedule.end_date.slice(0, 2)
+    parts.push(Number(first_day) <= Number(last_day)
+      ? `ежемесячно с ${first_day}-го по ${last_day}-е число`
+      : `ежемесячно с ${first_day}-го числа до ${last_day}-го числа следующего месяца`)
+  }
+  if (schedule.start_time && schedule.end_time) {
+    if (schedule.start_time === schedule.end_time) {
+      parts.push('ежедневно круглосуточно')
+    } else {
+      parts.push(`ежедневно ${schedule.start_time}–${schedule.end_time}`)
+      if (schedule.start_time > schedule.end_time) parts[parts.length - 1] += ' (через полночь)'
+    }
+  }
+  return parts.length ? parts.join(' · ') : 'Дополнительных ограничений нет'
+}
+
+function format_next_run(cycle_id: string): string {
+  const value = next_cycle_runs.value[cycle_id]
+  if (!value) return 'Не рассчитано'
+  const parsed_date = new Date(value)
+  return Number.isNaN(parsed_date.getTime()) ? value : parsed_date.toLocaleString('ru-RU')
+}
+
+function unwrap_result(response: unknown): unknown {
+  if (typeof response === 'object' && response !== null && 'result' in response) {
+    return (response as Record<string, unknown>).result
+  }
+  return response
+}
+
 function format_uptime(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
   const total_minutes = Math.floor(value / 60)
@@ -227,7 +600,7 @@ function select_local_station(station: DiscoveredStation): void {
   nearby_stations_error.value = ''
 }
 
-async function refresh_station(): Promise<boolean> {
+async function refresh_station(refresh_schedule_drafts = false): Promise<boolean> {
   connection_error.value = ''
   action_message.value = ''
   is_loading.value = true
@@ -263,10 +636,22 @@ async function refresh_station(): Promise<boolean> {
     status.value = station_status
     system.value = station_system
     cycles.value = station_cycles
+    ensure_cycle_schedule_drafts(station_cycles, refresh_schedule_drafts)
     devices.value = station_devices
     device_discovery.value = station_device_discovery
     points.value = station_points
     setups.value = station_setups
+    if (!selected_device_id.value || !station_devices.some((device) => device.id === selected_device_id.value)) {
+      selected_device_id.value = station_devices.find((device) =>
+        ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()) && device.enabled,
+      )?.id ?? ''
+    }
+    if (!selected_point_id.value || !station_points.some((point) => point.id === selected_point_id.value)) {
+      selected_point_id.value = station_points[0]?.id ?? ''
+    }
+    if (!selected_setup_id.value || !station_setups.some((setup) => setup.id === selected_setup_id.value)) {
+      selected_setup_id.value = station_setups[0]?.id ?? ''
+    }
     recent_records.value = [...recent_data.records].reverse()
     is_connected.value = true
     try {
@@ -307,15 +692,19 @@ function disconnect_station(): void {
   points.value = []
   setups.value = []
   recent_records.value = []
+  schedule_drafts.value = {}
   cycle_outcome.value = null
   cycle_refresh_warning.value = ''
+  operation_result.value = null
+  operation_result_title.value = 'Результат API'
+  operation_result_is_console.value = false
   is_connected.value = false
   connection_error.value = ''
   action_message.value = 'Сеанс станции завершён.'
 }
 
 async function start_cycle(cycle: StationCycle): Promise<void> {
-  if (!cycle.enabled || running_cycle_id.value) return
+  if (!cycle.enabled || running_cycle_id.value || manual_busy.value || command_busy.value || config_busy.value) return
   running_cycle_id.value = cycle.id
   connection_error.value = ''
   action_message.value = ''
@@ -324,6 +713,9 @@ async function start_cycle(cycle: StationCycle): Promise<void> {
   try {
     const response = await run_station_cycle(connection.value, cycle.id)
     cycle_outcome.value = response.result
+    operation_result.value = response.result
+    operation_result_title.value = `Результат запуска цикла: ${cycle.name}`
+    operation_result_is_console.value = false
     if (!await refresh_station()) {
       cycle_refresh_warning.value = 'Результат запуска получен, но обновить данные станции не удалось.'
     }
@@ -333,6 +725,267 @@ async function start_cycle(cycle: StationCycle): Promise<void> {
       : `Не удалось запустить цикл «${cycle.name}».`
   } finally {
     running_cycle_id.value = ''
+  }
+}
+
+async function save_cycle_schedule(cycle: StationCycle): Promise<void> {
+  if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
+  const draft = schedule_drafts.value[cycle.id]
+  if (!draft) return
+  if (Boolean(draft.start_time) !== Boolean(draft.end_time)) {
+    connection_error.value = 'Для временного окна заполните время начала и окончания вместе.'
+    return
+  }
+  if (Boolean(draft.start_date) !== Boolean(draft.end_date)) {
+    connection_error.value = 'Для диапазона дней заполните день начала и окончания вместе.'
+    return
+  }
+  const schedule = {
+    enabled: draft.enabled,
+    ...(draft.start_time && draft.end_time
+      ? { start_time: draft.start_time, end_time: draft.end_time } : {}),
+    ...(draft.start_date && draft.end_date
+      ? { start_date: draft.start_date, end_date: draft.end_date } : {}),
+  }
+  manual_busy.value = true
+  connection_error.value = ''
+  action_message.value = ''
+  try {
+    const response = await patch_station_cycle(connection.value, cycle.id, { schedule })
+    operation_result.value = unwrap_result(response)
+    operation_result_title.value = `PATCH расписания: ${cycle.name}`
+    operation_result_is_console.value = false
+    const refreshed = await refresh_station(true)
+    action_message.value = refreshed
+      ? 'Расписание цикла сохранено.'
+      : 'Расписание сохранено, но обновить данные станции не удалось.'
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось сохранить расписание цикла.'
+  } finally {
+    manual_busy.value = false
+  }
+}
+
+function show_config_sections(): void {
+  set_operation_result('Список конфигураций станции', [
+    { section: 'station', description: 'Общие параметры станции и API' },
+    { section: 'connection', description: 'Исходящее соединение и синхронизация' },
+    { section: 'wifi', description: 'Wi-Fi интерфейс станции' },
+    { section: 'devices', description: 'Тахеометры и датчики' },
+    { section: 'points', description: 'Контрольные точки' },
+    { section: 'setups', description: 'Установки тахеометра' },
+    { section: 'cycles', description: 'Циклы и расписания' },
+  ])
+}
+
+function show_station_help(): void {
+  set_operation_result('Справка — полевой режим GEOSYNC', [
+    'Подключитесь к Wi-Fi станции, найдите её по mDNS или введите IP и Bearer-токен.',
+    'Используйте команды станции для статуса, устройств, циклов, соединения, очереди и журналов.',
+    'В разделе конфигурации выберите раздел, элемент и поле; новое значение вводится как JSON и отправляется через PATCH.',
+    'Learn требует ручного наведения и подтверждения оператора. Measure single и запуск цикла выполняют реальные измерительные операции.',
+    'Экспорт создаёт ZIP-архив данных. Удаление Measurements необратимо и требует отдельного подтверждения.',
+    'Мобильное приложение не выполняет произвольные shell-команды и не управляет Docker на компьютере разработчика.',
+  ], true)
+}
+
+function set_operation_result(title: string, result: unknown, console_output = false): void {
+  operation_result_title.value = title
+  operation_result.value = result
+  operation_result_is_console.value = console_output
+}
+
+async function run_command(action: StationCommandAction, payload: Record<string, unknown>, title: string, console_output = false): Promise<void> {
+  if (command_busy.value || manual_busy.value || running_cycle_id.value || config_busy.value) return
+  command_busy.value = true
+  connection_error.value = ''
+  try {
+    const response = await run_station_command(connection.value, action, payload)
+    const result = unwrap_result(response)
+    if (action === 'logs' && typeof result === 'object' && result !== null && Array.isArray((result as Record<string, unknown>).lines)) {
+      set_operation_result(title, ((result as Record<string, unknown>).lines as unknown[]).join('\n'), true)
+    } else {
+      set_operation_result(title, result, console_output)
+    }
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : `Команда «${title}» не выполнена.`
+  } finally {
+    command_busy.value = false
+  }
+}
+
+async function load_config_section(): Promise<void> {
+  if (config_busy.value || command_busy.value || manual_busy.value || running_cycle_id.value || !is_connected.value) return
+  config_busy.value = true
+  config_message.value = ''
+  connection_error.value = ''
+  try {
+    config_section_data.value = await read_station_config_section(connection.value, config_section.value)
+    config_item_id.value = config_entries.value[0]?.id ?? ''
+    config_field.value = config_field_options.value[0] ?? ''
+    update_config_value()
+    config_message.value = `Раздел «${config_section.value}» загружен.`
+    set_operation_result(`Конфигурация: ${config_section.value}`, config_section_data.value)
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось загрузить конфигурацию.'
+  } finally {
+    config_busy.value = false
+  }
+}
+
+function update_config_value(): void {
+  const entry = selected_config_entry.value
+  if (!entry || !config_field.value) { config_patch_value.value = '{}'; return }
+  let value: unknown = entry.value
+  for (const part of config_field.value.split('.')) {
+    if (typeof value !== 'object' || value === null || !(part in value)) { value = undefined; break }
+    value = (value as Record<string, unknown>)[part]
+  }
+  config_patch_value.value = value === undefined ? 'null' : JSON.stringify(value, null, 2)
+}
+
+function config_item_changed(): void {
+  config_field.value = config_field_options.value[0] ?? ''
+  update_config_value()
+}
+
+async function save_config_patch(): Promise<void> {
+  if (config_busy.value || command_busy.value || manual_busy.value || running_cycle_id.value || !config_field.value) return
+  const needs_item = ['devices', 'points', 'cycles', 'setups'].includes(config_section.value)
+  if (needs_item && !config_item_id.value) { connection_error.value = `Для раздела ${config_section.value} выберите элемент.`; return }
+  let value: unknown
+  try { value = JSON.parse(config_patch_value.value) } catch (error) {
+    connection_error.value = error instanceof Error ? `Некорректный JSON: ${error.message}` : 'Некорректный JSON.'
+    return
+  }
+  const patch: Record<string, unknown> = {}
+  const parts = config_field.value.split('.')
+  let target = patch
+  for (const part of parts.slice(0, -1)) { target[part] = {}; target = target[part] as Record<string, unknown> }
+  target[parts[parts.length - 1]] = value
+  config_busy.value = true
+  connection_error.value = ''
+  config_message.value = ''
+  const title = `PATCH ${config_section.value}${config_item_id.value ? `/${config_item_id.value}` : ''} — ${config_field.value}`
+  try {
+    const result = await patch_station_config(connection.value, config_section.value, patch, needs_item ? config_item_id.value : undefined)
+    config_message.value = 'Изменение сохранено и проверено станцией.'
+    await refresh_station()
+    config_busy.value = false
+    await load_config_section()
+    config_message.value = 'Изменение сохранено и проверено станцией.'
+    set_operation_result(title, unwrap_result(result))
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось изменить конфигурацию.'
+  } finally {
+    config_busy.value = false
+  }
+}
+
+async function load_recent_data(): Promise<void> {
+  const limit = Number.parseInt(recent_limit.value, 10)
+  if (!Number.isFinite(limit) || limit < 1 || limit > 1000) { connection_error.value = 'Количество записей должно быть от 1 до 1000.'; return }
+  if (command_busy.value || config_busy.value || manual_busy.value || running_cycle_id.value) return
+  command_busy.value = true
+  connection_error.value = ''
+  try {
+    const data = await read_station_recent_data(connection.value, limit, recent_kind.value || undefined)
+    recent_records.value = [...data.records].reverse()
+    set_operation_result(`Последние данные станции (${data.count})`, data.records)
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось загрузить последние данные.'
+  } finally { command_busy.value = false }
+}
+
+async function export_station_data(): Promise<void> {
+  if (command_busy.value || config_busy.value || manual_busy.value || running_cycle_id.value) return
+  command_busy.value = true
+  connection_error.value = ''
+  try { set_operation_result('Экспорт данных', await download_station_export(connection.value), true) }
+  catch (error) { connection_error.value = error instanceof Error ? error.message : 'Не удалось экспортировать данные.' }
+  finally { command_busy.value = false }
+}
+
+async function clear_station_measurements(): Promise<void> {
+  if (!window.confirm('Удалить ВСЕ сохранённые Measurements на станции и записи, ожидающие синхронизации? Операция необратима.')) return
+  if (command_busy.value || config_busy.value || manual_busy.value || running_cycle_id.value) return
+  command_busy.value = true
+  connection_error.value = ''
+  try {
+    const result = await delete_station_measurements(connection.value)
+    set_operation_result('Удаление всех Measurements', unwrap_result(result))
+    await refresh_station()
+  } catch (error) { connection_error.value = error instanceof Error ? error.message : 'Не удалось удалить Measurements.' }
+  finally { command_busy.value = false }
+}
+
+async function run_manual_operation(operation: 'learn' | 'measure'): Promise<void> {
+  if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
+  if (!selected_device_id.value || !selected_setup_id.value || (operation === 'measure' && !selected_point_id.value.trim())) {
+    connection_error.value = 'Выберите тахеометр, Point ID и установку.'
+    return
+  }
+  let point_id = selected_point_id.value.trim()
+  let create_point = learn_create_if_missing.value
+  if (operation === 'learn' && !point_id) {
+    point_id = `P-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}`
+    selected_point_id.value = point_id
+    create_point = true
+  }
+  if (operation === 'learn' && !learn_point_name.value.trim()) {
+    connection_error.value = 'Для Learn укажите название точки.'
+    return
+  }
+  if (operation === 'learn' && !window.confirm('Перед запуском вручную наведите тахеометр на отражатель. Нажмите OK, когда прибор готов к Learn. Ручной Learn не выполняет парковку.')) return
+  if (learn_numeric_id.value.trim() && (!Number.isInteger(Number(learn_numeric_id.value)) || Number(learn_numeric_id.value) <= 0)) {
+    connection_error.value = 'Numeric ID должен быть положительным целым числом.'
+    return
+  }
+  manual_busy.value = true
+  connection_error.value = ''
+  action_message.value = ''
+  operation_result.value = null
+  operation_result_is_console.value = false
+  try {
+    const response = operation === 'learn'
+      ? await learn_station_point(connection.value, selected_device_id.value, {
+        point_id,
+        setup_id: selected_setup_id.value,
+        face_mode: manual_face_mode.value,
+        use_atr: manual_use_atr.value,
+        ...(learn_point_name.value.trim() ? { point_name: learn_point_name.value.trim() } : {}),
+        ...(learn_numeric_id.value.trim() ? { numeric_id: Number(learn_numeric_id.value) } : {}),
+        ...(create_point ? { create_if_missing: true } : {}),
+      })
+      : await measure_station_point(connection.value, selected_device_id.value, {
+        point_ids: [point_id],
+        setup_id: selected_setup_id.value,
+        face_mode: manual_face_mode.value,
+        use_atr: manual_use_atr.value,
+        allow_single_face: true,
+      })
+    set_operation_result(operation === 'learn' ? 'Результат Learn' : 'Результат Measure single', unwrap_result(response))
+    await refresh_station()
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Операция с тахеометром не выполнена.'
+  } finally {
+    manual_busy.value = false
+  }
+}
+
+async function load_station_log(): Promise<void> {
+  if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
+  const lines = Number.parseInt(log_lines.value, 10)
+  if (!Number.isFinite(lines) || lines < 1 || lines > 1000) { connection_error.value = 'Количество строк журнала должно быть от 1 до 1000.'; return }
+  manual_busy.value = true
+  connection_error.value = ''
+  try {
+    const result = await read_station_logs(connection.value, lines)
+    set_operation_result('Журнал станции', result, true)
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось получить журнал станции.'
+  } finally {
+    manual_busy.value = false
   }
 }
 
@@ -354,12 +1007,12 @@ onMounted(() => {
         <button
           v-if="is_connected"
           class="btn"
-          :disabled="is_loading"
-          @click="refresh_station()"
+          :disabled="is_loading || manual_busy || command_busy || config_busy || !!running_cycle_id"
+          @click="refresh_station(true)"
         >
           Обновить
         </button>
-        <button v-if="is_connected" class="btn" @click="disconnect_station()">
+        <button v-if="is_connected" class="btn" :disabled="is_loading || manual_busy || command_busy || config_busy || !!running_cycle_id" @click="disconnect_station()">
           Отключиться
         </button>
       </template>
@@ -368,7 +1021,8 @@ onMounted(() => {
     <form v-if="!is_connected" class="panel connection-panel" @submit.prevent="refresh_station()">
       <h2>Подключение к узлу</h2>
       <p class="muted">
-        Найдите станцию по mDNS или укажите её адрес вручную, затем введите Bearer-токен.
+        Сначала подключитесь в настройках телефона к Wi-Fi сети станции. Затем найдите станцию по mDNS
+        или укажите её IP-адрес вручную и введите Bearer-токен станции.
       </p>
       <div class="station-discovery">
         <button
@@ -459,6 +1113,13 @@ onMounted(() => {
         <span class="status-online">Подключено</span>
       </section>
 
+      <nav class="station-tabs" aria-label="Разделы мобильного оператора">
+        <button class="btn" :class="{ 'btn-primary': active_station_tab === 'operation' }" @click="active_station_tab = 'operation'">Работа со станцией</button>
+        <button class="btn" :class="{ 'btn-primary': active_station_tab === 'resection' }" @click="active_station_tab = 'resection'">Расчёт стояния</button>
+        <button class="btn" :class="{ 'btn-primary': active_station_tab === 'config' }" @click="active_station_tab = 'config'">Конфигурация и данные</button>
+      </nav>
+
+      <template v-if="active_station_tab === 'operation'">
       <section class="panel">
         <h2>Состояние служб</h2>
         <dl v-if="manager_rows.length" class="manager-list">
@@ -558,6 +1219,69 @@ onMounted(() => {
         </ul>
       </section>
 
+      <section class="panel manual-operations" v-if="instrument_devices.length">
+        <h2>Ручные операции с тахеометром</h2>
+        <div class="manual-fields">
+          <label>
+            Тахеометр
+            <select v-model="selected_device_id">
+              <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
+                {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
+              </option>
+            </select>
+          </label>
+          <label>
+            Point ID
+            <input v-model="selected_point_id" list="station-point-ids" placeholder="Выберите или введите Point ID" />
+            <datalist id="station-point-ids">
+              <option v-for="point in points" :key="point.id" :value="point.id">
+                {{ typeof point.name === 'string' ? point.name : point.id }}
+              </option>
+            </datalist>
+          </label>
+          <label>
+            Название точки (для Learn)
+            <input v-model="learn_point_name" type="text" placeholder="Название новой / существующей точки" />
+          </label>
+          <label>
+            Numeric ID (необязательно)
+            <input v-model="learn_numeric_id" type="number" min="1" step="1" />
+          </label>
+          <label class="atr-option">
+            <input v-model="learn_create_if_missing" type="checkbox" />
+            Создать точку, если Point ID ещё не существует
+          </label>
+          <label>
+            Установка (Setup)
+            <select v-model="selected_setup_id">
+              <option v-for="setup in setups" :key="setup.id" :value="setup.id">
+                {{ typeof setup.name === 'string' ? setup.name : setup.id }} · {{ setup.id }}
+              </option>
+            </select>
+          </label>
+          <label>
+            Face mode
+            <select v-model="manual_face_mode">
+              <option value="face_i">Face I</option>
+              <option value="face_ii">Face II</option>
+              <option value="per_point_two_face">Оба круга</option>
+            </select>
+          </label>
+        </div>
+        <label class="atr-option">
+          <input v-model="manual_use_atr" type="checkbox" />
+          Использовать ATR для уточнения наведения
+        </label>
+        <div class="button-row">
+          <button class="btn btn-primary" :disabled="manual_busy || command_busy || !!running_cycle_id || !selected_device_id || !selected_point_id || !selected_setup_id" @click="run_manual_operation('learn')">
+            {{ manual_busy ? 'Выполняется…' : 'Learn — обучить точку' }}
+          </button>
+          <button class="btn" :disabled="manual_busy || command_busy || !!running_cycle_id || !selected_device_id || !selected_point_id || !selected_setup_id" @click="run_manual_operation('measure')">
+            Measure single — измерить
+          </button>
+        </div>
+      </section>
+
       <section class="panel">
         <h2>Циклы</h2>
         <p v-if="!cycles.length" class="muted">Станция не вернула список циклов.</p>
@@ -570,6 +1294,8 @@ onMounted(() => {
               <span v-if="cycle.interval_seconds !== undefined">
                 Интервал: {{ cycle.interval_seconds }} сек.
               </span>
+              <span>Расписание: {{ format_cycle_schedule(cycle) }}</span>
+              <span>Следующий запуск: {{ format_next_run(cycle.id) }}</span>
               <span v-if="cycle.device_id">Прибор: {{ device_label(cycle.device_id) }}</span>
               <span v-if="cycle.setup_id">Установка: {{ setup_label(cycle.setup_id) }}</span>
               <span v-if="cycle.face_mode">Режим круга: {{ cycle.face_mode }}</span>
@@ -580,9 +1306,38 @@ onMounted(() => {
                 Датчики: {{ cycle_sensor_ids(cycle).map(device_label).join(', ') }}
               </span>
             </div>
+            <details class="cycle-schedule-editor">
+              <summary>Настроить расписание</summary>
+              <div v-if="schedule_drafts[cycle.id]" class="schedule-fields">
+                <label class="schedule-enabled">
+                  <input v-model="schedule_drafts[cycle.id].enabled" type="checkbox" />
+                  Расписание включено
+                </label>
+                <label>
+                  Время начала
+                  <input v-model="schedule_drafts[cycle.id].start_time" type="time" />
+                </label>
+                <label>
+                  Время окончания
+                  <input v-model="schedule_drafts[cycle.id].end_time" type="time" />
+                </label>
+                <label>
+                  День начала месяца
+                  <input v-model="schedule_drafts[cycle.id].start_date" type="text" placeholder="15.01.2026" />
+                </label>
+                <label>
+                  День окончания месяца
+                  <input v-model="schedule_drafts[cycle.id].end_date" type="text" placeholder="20.01.2026" />
+                </label>
+              </div>
+              <p class="muted">Время задаётся по локальным часам станции: начало включительно, окончание не включительно; окно может проходить через полночь. Даты повторяются каждый месяц, используется номер дня. Заполните обе границы выбранного ограничения.</p>
+              <button class="btn" :disabled="manual_busy || command_busy || config_busy || !!running_cycle_id" @click="save_cycle_schedule(cycle)">
+                {{ manual_busy ? 'Сохранение…' : 'Сохранить расписание' }}
+              </button>
+            </details>
             <button
               class="btn"
-              :disabled="!cycle.enabled || !!running_cycle_id"
+              :disabled="!cycle.enabled || !!running_cycle_id || manual_busy || command_busy || config_busy"
               @click="start_cycle(cycle)"
             >
               {{ running_cycle_id === cycle.id ? 'Выполняется…' : 'Запустить сейчас' }}
@@ -591,8 +1346,69 @@ onMounted(() => {
         </ul>
       </section>
 
+      </template>
+
+      <section v-if="active_station_tab === 'resection'" class="panel resection-panel">
+        <div class="panel-heading">
+          <h2>Расчёт стояния</h2>
+          <button class="btn" :disabled="resection_busy || command_busy || config_busy || manual_busy || !!running_cycle_id" @click="load_learn_records()">
+            {{ resection_busy ? 'Загрузка…' : 'Загрузить Learn' }}
+          </button>
+        </div>
+        <p class="muted">Обратная пространственная засечка по фиксированным точкам. Для каждой точки выберите успешный Learn и введите известные координаты марки N/E/H. Высоты прибора и отражателя подставляются из сохранённых снимков, но их можно скорректировать.</p>
+        <p class="muted">Нужны минимум три разные, не лежащие на одной линии точки с измеренным наклонным расстоянием. Углы используются в радианах Leica (V — зенитный угол). Расчёт выполняется в локальной системе координат проекта.</p>
+        <div class="resection-rows">
+          <div v-for="(row, index) in resection_rows" :key="row.id" class="resection-row">
+            <strong>Фиксированная точка {{ index + 1 }}</strong>
+            <label>Запись Learn
+              <select v-model="row.event_id" @change="resection_record_changed(row)">
+                <option value="">Выберите Learn</option>
+                <option v-for="record in learn_records" :key="String(record.event_id)" :value="String(record.event_id)">
+                  {{ record.point_name || record.point_id }} · {{ record.recorded_at || 'без даты' }}
+                </option>
+              </select>
+            </label>
+            <div class="resection-coordinate-grid">
+              <label>N, м<input v-model="row.northing" type="number" step="any" /></label>
+              <label>E, м<input v-model="row.easting" type="number" step="any" /></label>
+              <label>H марки, м<input v-model="row.height" type="number" step="any" /></label>
+              <label>Высота прибора, м<input v-model="row.instrument_height_m" type="number" min="0" step="any" /></label>
+              <label>Высота отражателя, м<input v-model="row.reflector_height_m" type="number" min="0" step="any" /></label>
+            </div>
+            <button v-if="resection_rows.length > 3" class="btn btn-danger" @click="resection_rows = resection_rows.filter((item) => item.id !== row.id); resection_result = null">Удалить точку</button>
+          </div>
+        </div>
+        <div class="button-row">
+          <button class="btn" :disabled="resection_rows.length >= 10" @click="resection_rows.push(new_resection_row()); resection_result = null">Добавить точку</button>
+          <button class="btn btn-primary" :disabled="resection_busy || command_busy || config_busy || manual_busy || !!running_cycle_id" @click="calculate_resection()">Рассчитать координаты</button>
+        </div>
+        <div v-if="resection_result" class="resection-result">
+          <h3>Результат расчёта</h3>
+          <dl class="record-meta">
+            <div><dt>Northing (N), м</dt><dd>{{ resection_result.northing.toFixed(4) }}</dd></div>
+            <div><dt>Easting (E), м</dt><dd>{{ resection_result.easting.toFixed(4) }}</dd></div>
+            <div><dt>Высота станции (H), м</dt><dd>{{ resection_result.height.toFixed(4) }}</dd></div>
+            <div><dt>Ориентировка zerodir, rad</dt><dd>{{ resection_result.zerodir_rad.toFixed(8) }}</dd></div>
+            <div><dt>Ориентировка, град</dt><dd>{{ resection_result.zerodir_deg.toFixed(6) }}°</dd></div>
+            <div><dt>СКО по невязкам, мм</dt><dd>{{ resection_result.rms_mm.toFixed(2) }}</dd></div>
+          </dl>
+          <label>Setup для записи результата
+            <select v-model="selected_setup_id">
+              <option v-for="setup in setups" :key="setup.id" :value="setup.id">{{ setup.name || setup.id }} · {{ setup.id }}</option>
+            </select>
+          </label>
+          <button class="btn btn-primary" :disabled="!selected_setup_id || config_busy || command_busy || manual_busy" @click="apply_resection_to_setup()">Записать координаты в Setup через PATCH</button>
+          <p class="muted">Перед записью проверьте результат и выбранный Setup. PATCH изменит только northing, easting, height и zerodir_rad; остальные параметры Setup сохранятся.</p>
+        </div>
+        <p v-if="resection_message" class="notice-warning" role="status">{{ resection_message }}</p>
+      </section>
+
+      <template v-if="active_station_tab === 'operation'">
       <section class="panel">
-        <h2>Последние записи</h2>
+        <div class="panel-heading">
+          <h2>Последние записи</h2>
+          <button class="btn" :disabled="manual_busy || command_busy || config_busy || !!running_cycle_id" @click="load_station_log()">Показать журнал</button>
+        </div>
         <p v-if="!recent_records.length" class="muted">Записей пока нет.</p>
         <details v-for="record in recent_records" :key="String(record.event_id || `${record.kind}-${record.recorded_at}`)" class="record-row">
           <summary>
@@ -610,12 +1426,123 @@ onMounted(() => {
           </details>
         </details>
       </section>
+
+      </template>
+
+      <template v-if="active_station_tab === 'config'">
+      <section class="panel">
+        <div class="panel-heading">
+          <h2>Команды Control Desk</h2>
+          <span class="muted">Без доступа к shell / Docker — только разрешённые операции HTTP API станции</span>
+        </div>
+        <label class="log-lines-control">Строк журнала (1–1000)
+          <input v-model="log_lines" type="number" min="1" max="1000" />
+        </label>
+        <div class="command-grid">
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('devices', {}, 'Устройства')">Устройства</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('cycles', {}, 'Циклы и состояние')">Циклы</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('connection', {}, 'Исходящее соединение')">Исходящее соединение</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('queue', {}, 'Очередь синхронизации')">Очередь синхронизации</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('get_config', {}, 'Полная конфигурация станции')">Полная конфигурация</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="load_station_log()">Журнал станции</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('status', {}, 'Статус станции')">Статус станции</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('system_info', {}, 'Системная информация')">Система</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="show_config_sections()">Список конфигураций</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('recent_data', { limit: 50, kind: 'cycle' }, 'Последние циклы')">Последние циклы</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="run_command('recent_data', { limit: 50, kind: 'tps_observation' }, 'Последние TPS-наблюдения')">Последние TPS-наблюдения</button>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="show_station_help()">Справка</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Просмотр и изменение конфигурации (PATCH)</h2>
+        <p class="muted">Поля загружаются из выбранного раздела станции. Изменения отправляются через PATCH API и проверяются конфигурацией Field_Node.</p>
+        <div class="config-editor-grid">
+          <label>Раздел
+            <select v-model="config_section" @change="config_section_data = null; config_item_id = ''; config_field = ''">
+              <option value="station">Station</option><option value="connection">Connection</option><option value="wifi">Wi-Fi</option>
+              <option value="devices">Devices</option><option value="points">Points</option><option value="setups">Setups</option><option value="cycles">Cycles</option>
+            </select>
+          </label>
+          <button class="btn" :disabled="config_busy || command_busy || manual_busy || !!running_cycle_id" @click="load_config_section()">{{ config_busy ? 'Загрузка…' : 'Загрузить поля' }}</button>
+          <label v-if="['devices','points','setups','cycles'].includes(config_section)">Элемент
+            <select v-model="config_item_id" @change="config_item_changed()">
+              <option v-for="entry in config_entries" :key="entry.id" :value="entry.id">{{ entry.id }}</option>
+            </select>
+          </label>
+          <label>Поле
+            <select v-model="config_field" @change="update_config_value()">
+              <option v-for="field in config_field_options" :key="field" :value="field">{{ field }}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted">{{ config_field_help }}</p>
+        <label class="config-value-label">Новое значение (JSON)
+          <textarea v-model="config_patch_value" rows="5" spellcheck="false" placeholder='Например: true, 300, "leica" или {"enabled":true}'></textarea>
+        </label>
+        <div class="button-row">
+          <button class="btn btn-primary" :disabled="config_busy || command_busy || manual_busy || !!running_cycle_id || !config_field" @click="save_config_patch()">Применить PATCH</button>
+          <span class="muted">Для вложенных полей, например schedule, указывайте полное JSON-значение объекта.</span>
+        </div>
+        <p v-if="config_message" class="notice-success">{{ config_message }}</p>
+      </section>
+
+      <section class="panel">
+        <h2>Данные станции</h2>
+        <div class="config-editor-grid">
+          <label>Количество записей (1–1000)
+            <input v-model="recent_limit" type="number" min="1" max="1000" />
+          </label>
+          <label>Тип записей (необязательно)
+            <input v-model="recent_kind" list="station-record-kinds" placeholder="Все типы" />
+            <datalist id="station-record-kinds"><option value="cycle" /><option value="tps_observation" /></datalist>
+          </label>
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="load_recent_data()">Загрузить данные</button>
+        </div>
+        <div class="button-row data-maintenance">
+          <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="export_station_data()">{{ command_busy ? 'Выполняется…' : 'Скачать полный архив данных' }}</button>
+          <button class="btn btn-danger" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="clear_station_measurements()">Удалить все Measurements…</button>
+        </div>
+        <p class="muted">Экспорт создаёт ZIP-архив данных станции. Удаление необратимо удаляет сохранённые Measurements и записи, ожидающие синхронизации; конфигурация и экспортированные архивы не удаляются.</p>
+      </section>
+      </template>
     </template>
+
+    <StationResultPanel
+      v-if="operation_result !== null"
+      :title="operation_result_title"
+      :result="operation_result"
+      :console_output="operation_result_is_console"
+    />
   </section>
 </template>
 
 <style scoped>
 .connection-panel { display: grid; gap: 12px; max-width: 560px; }
+.log-lines-control { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
+.log-lines-control input { width: 90px; }
+.station-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin: 12px 0; }
+.command-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+.resection-rows { display: grid; gap: 12px; margin: 12px 0; }
+.resection-row { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+.resection-row > label, .resection-result > label { display: grid; gap: 5px; font-weight: 600; }
+.resection-coordinate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; }
+.resection-coordinate-grid label { display: grid; gap: 5px; font-size: 13px; }
+.resection-result { display: grid; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.config-editor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); align-items: end; gap: 10px; }
+.config-editor-grid label, .config-value-label { display: grid; gap: 5px; font-weight: 600; }
+.config-value-label { margin: 12px 0; }
+.config-value-label textarea { width: 100%; min-height: 110px; font-family: var(--font-mono, monospace); }
+.data-maintenance { margin-top: 12px; }
+.btn-danger { color: var(--danger-text); border-color: var(--danger-text); }
+.manual-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.manual-fields label { display: grid; gap: 5px; font-weight: 600; }
+.atr-option { display: flex; align-items: center; gap: 8px; margin: 12px 0; }
+.panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.cycle-schedule-editor { grid-column: 1 / -1; display: grid; gap: 10px; min-width: 0; }
+.schedule-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.schedule-fields label { display: grid; gap: 5px; font-size: 13px; }
+.schedule-fields .schedule-enabled { display: flex; align-items: center; gap: 7px; }
 .connection-panel h2, .panel h2 { font-size: 16px; }
 .connection-panel label { display: grid; gap: 5px; font-weight: 600; }
 .station-discovery { display: grid; gap: 8px; }
@@ -635,8 +1562,9 @@ dl { margin: 12px 0 0; }
 dt { color: var(--text-secondary); font-size: 12px; }
 dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .cycle-list { display: grid; gap: 8px; padding: 0; list-style: none; }
-.cycle-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
-.cycle-copy { display: grid; gap: 2px; min-width: 0; }
+.cycle-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.cycle-copy { display: grid; grid-column: 1; grid-row: 1; gap: 2px; min-width: 0; }
+.cycle-list li > button { grid-column: 2; grid-row: 1; }
 .cycle-copy span { color: var(--text-secondary); font-size: 12px; }
 .resource-list { display: grid; gap: 10px; padding: 0; list-style: none; }
 .resource-list > li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--border); }
@@ -650,7 +1578,9 @@ dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .raw-record summary::after { margin-left: 0; }
 pre { max-height: 360px; overflow: auto; padding: 10px; background: var(--surface-alt); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--font-numeric); }
 @media (max-width: 600px) {
-  .station-summary, .cycle-list li, .nearby-stations li { align-items: flex-start; flex-direction: column; }
+  .station-summary, .nearby-stations li { align-items: flex-start; flex-direction: column; }
+  .cycle-list li { grid-template-columns: minmax(0, 1fr); }
+  .cycle-list li > button { grid-column: 1; grid-row: auto; }
   .cycle-list .btn { width: 100%; }
 }
 </style>

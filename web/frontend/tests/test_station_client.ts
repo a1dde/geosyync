@@ -5,6 +5,15 @@ import {
   discover_local_stations,
   discover_station,
   load_station_connection,
+  learn_station_point,
+  measure_station_point,
+  patch_station_cycle,
+  download_station_export,
+  read_station_logs,
+  read_station_recent_data,
+  read_station_config_section,
+  run_station_command,
+  patch_station_config,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -42,6 +51,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
   sessionStorage.clear()
   window.GeosyncStationBridge = undefined
   window.__geosyncStationResponse = undefined
@@ -95,7 +105,7 @@ describe('station API client', () => {
         JSON.stringify({ station_id: 'station-1' }),
       )
     })
-    window.GeosyncStationBridge = { request, discover: vi.fn() }
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
 
     const result = await read_station_status(SAME_ORIGIN_CONNECTION)
 
@@ -117,6 +127,9 @@ describe('station API client', () => {
     await expect(station_request(CONNECTION, '/api/v1/command')).rejects.toThrow(
       'Этот маршрут станции не разрешён клиентом.',
     )
+    await expect(station_request(SAME_ORIGIN_CONNECTION, '/api/v1/command', {
+      method: 'POST', body: { action: 'restart', payload: {} },
+    })).rejects.toThrow('Этот маршрут станции не разрешён клиентом.')
     await expect(run_station_cycle(CONNECTION, '../status')).rejects.toThrow(
       'Идентификатор цикла содержит неподдерживаемые символы.',
     )
@@ -223,13 +236,114 @@ describe('station API client', () => {
 
   it('validates cycles returned by the station before exposing them to the UI', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond([
-      { id: 'cycle-leica', name: 'Leica', cycle_type: 'leica', enabled: true },
+      { id: 'cycle-leica', name: 'Leica', cycle_type: 'leica', enabled: true, schedule: { enabled: true, start_time: '02:00', end_time: '06:00' } },
       { id: 7, name: 'Invalid', enabled: true },
     ])))
 
     await expect(read_station_cycles(SAME_ORIGIN_CONNECTION)).rejects.toThrow(
       'Станция вернула цикл, не соответствующий контракту Field_Node.',
     )
+  })
+
+  it('sends Learn and Measure single through authenticated station HTTP routes', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+
+    await learn_station_point(SAME_ORIGIN_CONNECTION, 'tps-01', {
+      point_id: 'P-001', setup_id: 'setup-01', face_mode: 'face_i', use_atr: true,
+    })
+    await measure_station_point(SAME_ORIGIN_CONNECTION, 'tps-01', {
+      point_ids: ['P-001'], setup_id: 'setup-01', face_mode: 'per_point_two_face',
+      use_atr: true, allow_single_face: true,
+    })
+
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'POST' })
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/tps-01/learn`)
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toMatchObject({ point_id: 'P-001' })
+    expect(fetch_mock.mock.calls[1]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/tps-01/measure`)
+    expect(JSON.parse(fetch_mock.mock.calls[1]![1].body)).toMatchObject({ point_ids: ['P-001'] })
+  })
+
+  it('rejects unsafe instrument identifiers before making a request', async () => {
+    const fetch_mock = vi.fn()
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(learn_station_point(SAME_ORIGIN_CONNECTION, '../other', {
+      point_id: 'P-001', face_mode: 'face_i', use_atr: true,
+    })).rejects.toThrow('ID тахеометра содержит неподдерживаемые символы.')
+    expect(fetch_mock).not.toHaveBeenCalled()
+  })
+
+  it('patches cycle configuration through the authenticated command endpoint', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { updated: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await patch_station_cycle(SAME_ORIGIN_CONNECTION, 'cycle-01', {
+      schedule: { enabled: true, start_time: '02:00', end_time: '06:00' },
+    })
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/command`)
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'POST' })
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toMatchObject({
+      action: 'patch_config',
+      payload: { section: 'cycles', item_id: 'cycle-01', patch: { schedule: { enabled: true } } },
+    })
+  })
+
+  it('starts an authenticated native download for the full station data archive', async () => {
+    const download = vi.fn((request_id: string) => {
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ message: 'download queued' }))
+    })
+    window.GeosyncStationBridge = { request: vi.fn(), discover: vi.fn(), download }
+    await expect(download_station_export(SAME_ORIGIN_CONNECTION)).resolves.toBe('download queued')
+    expect(download).toHaveBeenCalledWith(
+      expect.stringMatching(/^station-\d+$/),
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1`,
+      'station-token',
+      '/data/export',
+    )
+  })
+
+  it('supports bounded recent-data queries with an optional kind filter', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ count: 0, records: [] }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await read_station_recent_data(SAME_ORIGIN_CONNECTION, 250, 'tps_observation')
+    expect(fetch_mock.mock.calls[0]![0]).toBe(
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/data/recent?limit=250&kind=tps_observation`,
+    )
+  })
+
+  it('loads every editable station configuration section over the station API', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ station_name: 'Field station' }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await read_station_config_section(SAME_ORIGIN_CONNECTION, 'station')
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/config/station`)
+  })
+
+  it('allows the Control Desk station command set but rejects arbitrary commands', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { configured: [] } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await run_station_command(SAME_ORIGIN_CONNECTION, 'queue')
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toEqual({ action: 'queue', payload: {} })
+    await expect(station_request(SAME_ORIGIN_CONNECTION, '/api/v1/command', {
+      method: 'POST', body: { action: 'exec', payload: { command: 'rm -rf /' } },
+    })).rejects.toThrow('Этот маршрут станции не разрешён клиентом.')
+  })
+
+  it('supports validated PATCH fields beyond cycle schedules', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { updated: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await patch_station_config(SAME_ORIGIN_CONNECTION, 'setups', { park_after_cycle: false }, 'setup-01')
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toMatchObject({
+      action: 'patch_config',
+      payload: { section: 'setups', item_id: 'setup-01', patch: { park_after_cycle: false } },
+    })
+  })
+
+  it('renders station logs as plain console output', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { lines: ['line 1', 'line 2'] } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(read_station_logs(SAME_ORIGIN_CONNECTION, 20)).resolves.toBe('line 1\nline 2')
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toMatchObject({
+      action: 'logs', payload: { lines: 20 },
+    })
   })
 
   it('uses the API base URL returned by discovery for following requests', async () => {
@@ -255,12 +369,22 @@ describe('station API client', () => {
     )
   })
 
-  it('rejects cross-origin production browser requests before sending credentials', async () => {
+  it('routes discovery and authenticated station requests through the Vite proxy', async () => {
+    const api_base_url = `${CONNECTION.base_url}/api/v1`
     const fetch_mock = vi.fn()
+      .mockResolvedValueOnce(respond({ api_base_url }))
+      .mockResolvedValueOnce(respond({ station_id: 'station-1' }))
     vi.stubGlobal('fetch', fetch_mock)
 
-    await expect(read_station_status(CONNECTION)).rejects.toThrow('из-за CORS')
-    expect(fetch_mock).not.toHaveBeenCalled()
+    const discovered = await discover_station(CONNECTION)
+    await read_station_status({ ...CONNECTION, api_base_url: discovered.api_base_url })
+
+    expect(fetch_mock.mock.calls[0]![0]).toBe('/station-api/api/v1/discovery')
+    expect(fetch_mock.mock.calls[0]![1].headers).toEqual({ Accept: 'application/json' })
+    expect(fetch_mock.mock.calls[1]![0]).toBe('/station-api/api/v1/status')
+    expect(fetch_mock.mock.calls[1]![1].headers).toMatchObject({
+      Authorization: 'Bearer station-token',
+    })
   })
 
   it('preserves and validates the Field_Node cycle summary', async () => {
@@ -303,7 +427,7 @@ describe('station API client', () => {
     const discover = vi.fn((request_id: string) => {
       window.__geosyncStationResponse?.(request_id, 200, JSON.stringify(stations))
     })
-    window.GeosyncStationBridge = { request: vi.fn(), discover }
+    window.GeosyncStationBridge = { request: vi.fn(), discover, download: vi.fn() }
 
     await expect(discover_local_stations()).resolves.toEqual(stations)
     expect(discover).toHaveBeenCalledWith(expect.stringMatching(/^station-\d+$/))

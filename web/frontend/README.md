@@ -37,6 +37,14 @@ npm run build
 
 ## Development access
 
+The dev server proxies the central GEOSYNC backend (`/api`, `/health`,
+`/version`) to `VITE_DEV_API_TARGET` and the Field_Node station API through
+`/station-api` to `VITE_DEV_STATION_TARGET`. The station target defaults to
+`http://127.0.0.1:8766`; override it when the station is exposed elsewhere.
+The station proxy preserves `/api/v1`, so a browser request to
+`/station-api/api/v1/discovery` is forwarded to the station's
+`/api/v1/discovery` endpoint.
+
 The client decides how it may talk to the backend:
 
 | Mode | When | Effect |
@@ -122,8 +130,8 @@ Field_Node does not provide CORS headers. The browser build can connect only
 when the station API is same-origin or is exposed through a same-origin reverse
 proxy whose discovery response also returns a same-origin `api_base_url`; it
 reports this limitation rather than sending credentials to a request the
-browser cannot complete. During development, set
-`VITE_DEV_STATION_TARGET` to use Vite's same-origin proxy. Production browser
+browser cannot complete. During development, Vite's same-origin station proxy is enabled by default;
+`VITE_DEV_STATION_TARGET` only overrides its target. Production browser
 deployments need proxy configuration outside this static frontend; the APK
 connects directly.
 

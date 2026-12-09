@@ -4,35 +4,39 @@ import vue from '@vitejs/plugin-vue'
 import { defineConfig, loadEnv } from 'vite'
 
 /**
- * In development the dev server proxies the backend, so the browser talks to a
- * single origin. That keeps CORS out of the picture entirely instead of
- * loosening it on the backend for the sake of local work.
+ * In development the browser talks to Field_Node through a same-origin Vite
+ * proxy. The proxy keeps the complete /api/v1 path and strips only the
+ * /station-api prefix. Production browser builds do not receive this shortcut;
+ * the Android APK continues to use its native bridge.
  */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const backend = env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000'
-  const proxied = { target: backend, changeOrigin: true }
-  const station_proxy = env.VITE_DEV_STATION_TARGET
-    ? {
-        target: env.VITE_DEV_STATION_TARGET,
-        changeOrigin: true,
-        rewrite: (path: string) => path.replace(/^\/station-api/, '/api/v1'),
-      }
-    : undefined
-
+  const backend_target = env.VITE_DEV_API_TARGET || 'http://127.0.0.1:8000'
+  const station_target = env.VITE_DEV_STATION_TARGET || 'http://127.0.0.1:8766'
+  const backend_proxy = { target: backend_target, changeOrigin: true }
   return {
     plugins: [vue()],
+    define: {
+      'import.meta.env.VITE_DEV_STATION_TARGET': JSON.stringify(station_target),
+    },
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),
       },
     },
     server: {
+      host: '0.0.0.0',
       proxy: {
-        '/api': proxied,
-        '/health': proxied,
-        '/version': proxied,
-        ...(station_proxy ? { '/station-api': station_proxy } : {}),
+        // Main GEOSYNC application API (management screens).
+        '/api': backend_proxy,
+        '/health': backend_proxy,
+        '/version': backend_proxy,
+        // Separate Field_Node station API (field operator screen).
+        '/station-api': {
+          target: station_target,
+          changeOrigin: true,
+          rewrite: (path: string) => path.replace(/^\/station-api/, ''),
+        },
       },
     },
     test: {

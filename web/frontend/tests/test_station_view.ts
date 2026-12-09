@@ -6,6 +6,10 @@ import StationView from '@/views/station_view.vue'
 
 const mocks = vi.hoisted(() => ({
   discover_station: vi.fn(),
+  learn_station_point: vi.fn(),
+  measure_station_point: vi.fn(),
+  patch_station_cycle: vi.fn(),
+  read_station_logs: vi.fn(),
   load_station_connection: vi.fn(),
   read_station_cycles: vi.fn(),
   read_station_devices: vi.fn(),
@@ -18,6 +22,11 @@ const mocks = vi.hoisted(() => ({
   run_station_cycle: vi.fn(),
   save_station_connection: vi.fn(),
   clear_station_connection: vi.fn(),
+  read_station_config_section: vi.fn(),
+  run_station_command: vi.fn(),
+  patch_station_config: vi.fn(),
+  delete_station_measurements: vi.fn(),
+  download_station_export: vi.fn(),
 }))
 
 vi.mock('@/api/station_client', async (import_original) => {
@@ -44,6 +53,10 @@ const SENSOR_CYCLE = {
 }
 
 function setup_connected_station(): void {
+  mocks.learn_station_point.mockResolvedValue({ ok: true, result: { point_id: 'P-001', learned_faces: {} } })
+  mocks.measure_station_point.mockResolvedValue({ ok: true, result: { measurements: [{ point_id: 'P-001', ok: true }] } })
+  mocks.read_station_logs.mockResolvedValue('log line 1\nlog line 2')
+  mocks.patch_station_cycle.mockResolvedValue({ ok: true, result: { updated: true } })
   mocks.discover_station.mockResolvedValue({
     station_id: 'station-01',
     station_name: 'Полевой пост',
@@ -99,6 +112,7 @@ function setup_connected_station(): void {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.stubGlobal('confirm', vi.fn(() => true))
   mocks.load_station_connection.mockReturnValue({ base_url: '', token: '' })
   setup_connected_station()
 })
@@ -201,6 +215,122 @@ describe('station screen', () => {
     expect(wrapper.text()).toContain('completed_with_errors')
     expect(wrapper.text()).toMatch(/неуспешных измерений 1\s+из 2/)
     expect(wrapper.text()).toContain('обновить данные станции не удалось')
+    wrapper.unmount()
+  })
+
+  it('runs Learn and Measure single using selected station, point, setup and face mode', async () => {
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    await wrapper.find('input[placeholder="Название новой / существующей точки"]').setValue('Контрольная точка')
+    await wrapper.findAll('button').find((button) => button.text().includes('Learn — обучить точку'))!.trigger('click')
+    await flushPromises()
+    expect(mocks.learn_station_point).toHaveBeenCalledWith(expect.objectContaining({ token: 'station-token' }), 'tps-01', {
+      point_id: 'P-001', setup_id: 'setup-01', face_mode: 'per_point_two_face', use_atr: true, point_name: 'Контрольная точка',
+    })
+    expect(wrapper.text()).toContain('Результат Learn')
+
+    await wrapper.findAll('button').find((button) => button.text().includes('Measure single'))!.trigger('click')
+    await flushPromises()
+    expect(mocks.measure_station_point).toHaveBeenCalledWith(expect.objectContaining({ token: 'station-token' }), 'tps-01', {
+      point_ids: ['P-001'], setup_id: 'setup-01', face_mode: 'per_point_two_face', use_atr: true,
+      allow_single_face: true,
+    })
+    expect(wrapper.text()).toContain('Результат Measure single')
+    wrapper.unmount()
+  })
+
+  it('calculates an unknown station from three Learn records and PATCHes the selected setup', async () => {
+    const learned = [
+      { event_id: 'learn-1', kind: 'learn', ok: true, point_id: 'FIX-1', point_name: 'FIX-1', hz_rad: 0.9580026035475675, v_rad: 1.4411726847002497, slope_distance_m: 36.360555551311364, point_snapshot: { reflector_height_m: 1.5 }, setup_snapshot: { instrument_height_m: 1.8 } },
+      { event_id: 'learn-2', kind: 'learn', ok: true, point_id: 'FIX-2', point_name: 'FIX-2', hz_rad: 2.528798930342464, v_rad: 1.393330092794582, slope_distance_m: 54.94624645960814, point_snapshot: { reflector_height_m: 1.5 }, setup_snapshot: { instrument_height_m: 1.8 } },
+      { event_id: 'learn-3', kind: 'learn', ok: true, point_id: 'FIX-3', point_name: 'FIX-3', hz_rad: 5.441159650655262, v_rad: 1.6245833250769641, slope_distance_m: 42.781888691360976, point_snapshot: { reflector_height_m: 1.5 }, setup_snapshot: { instrument_height_m: 1.8 } },
+    ]
+    mocks.patch_station_config.mockResolvedValue({ ok: true, result: { updated: true } })
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    mocks.read_station_recent_data.mockResolvedValueOnce({ count: 3, records: learned })
+    await wrapper.findAll('button').find((button) => button.text() === 'Расчёт стояния')!.trigger('click')
+    await wrapper.findAll('button').find((button) => button.text() === 'Загрузить Learn')!.trigger('click')
+    await flushPromises()
+
+    const rows = wrapper.findAll('.resection-row')
+    const coordinates = [
+      ['530', '720', '125'], ['470', '745', '130'], ['515', '660', '118'],
+    ]
+    for (let index = 0; index < rows.length; index += 1) {
+      await rows[index]!.find('select').setValue(`learn-${index + 1}`)
+      const inputs = rows[index]!.findAll('input')
+      for (let coordinate = 0; coordinate < 3; coordinate += 1) {
+        await inputs[coordinate]!.setValue(coordinates[index]![coordinate])
+      }
+    }
+    await wrapper.findAll('button').find((button) => button.text() === 'Рассчитать координаты')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('500.0000')
+    expect(wrapper.text()).toContain('700.0000')
+    expect(wrapper.text()).toContain('120.0000')
+    expect(wrapper.text()).toContain('0.37000000')
+    await wrapper.findAll('button').find((button) => button.text().includes('Записать координаты в Setup'))!.trigger('click')
+    await flushPromises()
+    expect(mocks.patch_station_config).toHaveBeenCalledWith(
+      expect.objectContaining({ token: 'station-token' }), 'setups',
+      expect.objectContaining({ northing: expect.closeTo(500, 5), easting: expect.closeTo(700, 5), height: expect.closeTo(120, 5), zerodir_rad: expect.closeTo(0.37, 6) }),
+      'setup-01',
+    )
+    wrapper.unmount()
+  })
+
+  it('edits and saves a cycle schedule through the station API command', async () => {
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const editor = wrapper.findAll('.cycle-schedule-editor')[0]!
+    await editor.find('input[type="checkbox"]').setValue(true)
+    const time_inputs = editor.findAll('input[type="time"]')
+    await time_inputs[0]!.setValue('02:00')
+    await time_inputs[1]!.setValue('06:00')
+    const date_inputs = editor.findAll('input[type="text"]')
+    await date_inputs[0]!.setValue('15.01.2026')
+    await date_inputs[1]!.setValue('20.01.2026')
+    await editor.findAll('button').find((button) => button.text() === 'Сохранить расписание')!.trigger('click')
+    await flushPromises()
+
+    expect(mocks.patch_station_cycle).toHaveBeenCalledWith(expect.objectContaining({ token: 'station-token' }), CYCLE.id, {
+      schedule: {
+        enabled: true,
+        start_time: '02:00',
+        end_time: '06:00',
+        start_date: '15.01.2026',
+        end_date: '20.01.2026',
+      },
+    })
+    expect(wrapper.text()).toContain('Расписание цикла сохранено.')
+    wrapper.unmount()
+  })
+
+  it('shows station logs in a console-style output panel', async () => {
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.findAll('button').find((button) => button.text() === 'Показать журнал')!.trigger('click')
+    await flushPromises()
+    expect(mocks.read_station_logs).toHaveBeenCalledWith(expect.objectContaining({ token: 'station-token' }), 200)
+    expect(wrapper.text()).toContain('log line 1')
+    expect(wrapper.text()).toContain('log line 2')
     wrapper.unmount()
   })
 

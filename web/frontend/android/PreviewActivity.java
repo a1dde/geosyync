@@ -2,6 +2,9 @@ package app.geosyync.preview;
 
 import android.app.Activity;
 import android.content.Context;
+import android.app.DownloadManager;
+import android.net.Uri;
+import android.os.Environment;
 import android.graphics.Insets;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
@@ -147,7 +150,7 @@ public final class PreviewActivity extends Activity {
                     if (!"/discovery".equals(api_route) && token != null && !token.trim().isEmpty()) {
                         connection.setRequestProperty("Authorization", "Bearer " + token.trim());
                     }
-                    if ("POST".equals(method)) {
+                    if ("POST".equals(method) || "PATCH".equals(method)) {
                         connection.setDoOutput(true);
                         connection.setRequestProperty("Content-Type", "application/json");
                         if (body != null && !body.isEmpty()) {
@@ -177,6 +180,44 @@ public final class PreviewActivity extends Activity {
                         + JSONObject.quote(request_id) + "," + result_status + ","
                         + JSONObject.quote(result_body) + ");",
                     null));
+            });
+        }
+
+        @JavascriptInterface
+        public void download(String request_id, String base_url, String token, String path) {
+            if (request_id == null || !request_id.matches("station-[0-9]+")) return;
+            station_executor.execute(() -> {
+                try {
+                    validate_request(base_url, "GET", path, null);
+                    if (!"/data/export".equals(path)) {
+                        throw new IOException("Разрешено скачивание только архива данных станции.");
+                    }
+                    DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                    if (manager == null) throw new IOException("Android DownloadManager недоступен.");
+                    DownloadManager.Request request = new DownloadManager.Request(Uri.parse(base_url + path));
+                    request.setTitle("GEOSYNC — архив данных станции");
+                    request.setDescription("Скачивание полного архива данных GEOSYNC");
+                    request.setMimeType("application/zip");
+                    request.setAllowedNetworkTypes(DownloadManager.Request.NETWORK_WIFI);
+                    request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    String archive_name = "geosync-export-" + System.currentTimeMillis() + ".zip";
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, archive_name);
+                    } else {
+                        request.setDestinationInExternalFilesDir(PreviewActivity.this,
+                            Environment.DIRECTORY_DOWNLOADS, archive_name);
+                    }
+                    if (token != null && !token.trim().isEmpty()) {
+                        request.addRequestHeader("Authorization", "Bearer " + token.trim());
+                    }
+                    long download_id = manager.enqueue(request);
+                    send_response(request_id, 200, new JSONObject()
+                        .put("message", "Скачивание архива запущено: " + archive_name + ". Файл появится в папке Downloads.")
+                        .put("download_id", download_id).toString());
+                } catch (Exception error) {
+                    send_response(request_id, 400, new JSONObject()
+                        .put("detail", error.getMessage() == null ? "Не удалось начать скачивание." : error.getMessage()).toString());
+                }
             });
         }
 
@@ -368,20 +409,79 @@ public final class PreviewActivity extends Activity {
             && ("/discovery".equals(api_route)
                 || "/status".equals(api_route)
                 || "/system".equals(api_route)
-                || "/data/recent?limit=20".equals(api_route)
+                || api_route.matches("/data/recent\\?limit=[0-9]+(&kind=((?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})+))?")
+                || "/data/export".equals(api_route)
                 || "/config/cycles".equals(api_route)
                 || "/config/devices".equals(api_route)
                 || "/config/points".equals(api_route)
                 || "/config/setups".equals(api_route)
+                || "/config/station".equals(api_route)
+                || "/config/connection".equals(api_route)
+                || "/config/wifi".equals(api_route)
                 || "/devices/discovered".equals(api_route));
-        boolean allowed_run = "POST".equals(method) && is_cycle_run_path(api_route);
-        if (!allowed_get && !allowed_run) {
+        boolean allowed_write = "POST".equals(method)
+            && (is_cycle_run_path(api_route) || is_tps_operation_path(api_route)
+                || ("/command".equals(api_route) && is_allowed_station_command(body)));
+        if (!allowed_get && !allowed_write) {
             throw new IOException("Маршрут или метод запроса к станции не разрешён.");
         }
         if (body != null && body.length() > 65536) {
             throw new IOException("Слишком большой запрос к станции.");
         }
         return api_route;
+    }
+
+
+    private static boolean is_allowed_station_command(String body) {
+        try {
+            JSONObject request = new JSONObject(body == null ? "{}" : body);
+            String action = request.optString("action", "");
+            JSONObject payload = request.optJSONObject("payload");
+            if (payload == null) payload = new JSONObject();
+            if ("status".equals(action) || "system_info".equals(action)
+                    || "devices".equals(action) || "cycles".equals(action)
+                    || "connection".equals(action) || "queue".equals(action)
+                    || "logs".equals(action) || "get_config".equals(action)
+                    || "get_config_section".equals(action) || "get_device_config".equals(action)
+                    || "recent_data".equals(action)) return true;
+            if ("delete_measurements".equals(action)) return payload.length() == 0;
+            if ("patch_config".equals(action)) {
+                String section = payload.optString("section", "");
+                String item_id = payload.optString("item_id", "");
+                JSONObject patch = payload.optJSONObject("patch");
+                if (patch == null || patch.length() == 0
+                        || !is_config_section(section)) return false;
+                if ("devices".equals(section) || "points".equals(section) || "cycles".equals(section)) {
+                    return item_id.matches("[A-Za-z0-9._~-]{1,128}")
+                        && !".".equals(item_id) && !"..".equals(item_id);
+                }
+                return item_id.isEmpty() || item_id.length() <= 128;
+            }
+            if ("update_config_section".equals(action)) {
+                return is_config_section(payload.optString("section", ""))
+                    && (payload.opt("value") instanceof JSONObject || payload.opt("value") instanceof org.json.JSONArray);
+            }
+            if ("update_device_config".equals(action)) return payload.opt("device") instanceof JSONObject;
+            return false;
+        } catch (Exception error) {
+            return false;
+        }
+    }
+
+    private static boolean is_config_section(String section) {
+        return "station".equals(section) || "connection".equals(section) || "wifi".equals(section)
+            || "devices".equals(section) || "points".equals(section) || "setups".equals(section)
+            || "cycles".equals(section);
+    }
+
+    private static boolean is_tps_operation_path(String path) throws Exception {
+        Matcher matcher = Pattern.compile("/tps/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/(learn|measure)")
+            .matcher(path);
+        if (!matcher.matches()) return false;
+        String device_id = URLDecoder.decode(matcher.group(1), "UTF-8");
+        return !device_id.isEmpty() && !".".equals(device_id) && !"..".equals(device_id)
+            && device_id.indexOf('/') < 0 && device_id.indexOf('\\') < 0
+            && !device_id.matches(".*[\\x00-\\x1F].*");
     }
 
     private static boolean is_cycle_run_path(String path) throws Exception {
