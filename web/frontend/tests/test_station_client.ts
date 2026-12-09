@@ -234,10 +234,62 @@ describe('station API client', () => {
     } satisfies Partial<StationApiError>)
   })
 
-  it('validates cycles returned by the station before exposing them to the UI', async () => {
+  it('normalizes legacy Field_Node cycles using the station dataclass defaults', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond([
-      { id: 'cycle-leica', name: 'Leica', cycle_type: 'leica', enabled: true, schedule: { enabled: true, start_time: '02:00', end_time: '06:00' } },
-      { id: 7, name: 'Invalid', enabled: true },
+      {
+        id: 'cycle-01',
+        name: 'Hourly observations',
+        interval_seconds: 3600,
+        enabled: true,
+        device_id: 'leica-01',
+        point_ids: ['P-001', 'P-002'],
+        face_mode: 'per_point_two_face',
+        setup_id: 'setup-01',
+      },
+    ])))
+
+    await expect(read_station_cycles(SAME_ORIGIN_CONNECTION)).resolves.toEqual([{
+      id: 'cycle-01',
+      name: 'Hourly observations',
+      interval_seconds: 3600,
+      enabled: true,
+      device_id: 'leica-01',
+      point_ids: ['P-001', 'P-002'],
+      face_mode: 'per_point_two_face',
+      setup_id: 'setup-01',
+      cycle_type: 'leica',
+      sensor_ids: [],
+      schedule: { enabled: false },
+    }])
+  })
+
+  it('normalizes missing optional fields for sensor cycles and retains explicit schedules', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond([
+      {
+        id: 'cycle-sensors',
+        name: 'Meteorological observation',
+        interval_seconds: 300,
+        cycle_type: 'sensors',
+        sensor_ids: ['meteo-dtm-01'],
+        schedule: { enabled: true, start_time: '02:00', end_time: '06:00' },
+      },
+    ])))
+
+    await expect(read_station_cycles(SAME_ORIGIN_CONNECTION)).resolves.toEqual([{
+      id: 'cycle-sensors',
+      name: 'Meteorological observation',
+      interval_seconds: 300,
+      cycle_type: 'sensors',
+      enabled: true,
+      point_ids: [],
+      sensor_ids: ['meteo-dtm-01'],
+      schedule: { enabled: true, start_time: '02:00', end_time: '06:00' },
+    }])
+  })
+
+  it('still rejects malformed cycles returned by the station', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond([
+      { id: 7, name: 'Invalid', interval_seconds: 60 },
     ])))
 
     await expect(read_station_cycles(SAME_ORIGIN_CONNECTION)).rejects.toThrow(

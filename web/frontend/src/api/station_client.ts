@@ -621,40 +621,62 @@ export async function read_station_discovered_devices(
   }
 }
 
+function _normalize_station_cycle(item: unknown): StationCycle | null {
+  if (!_is_record(item)) return null
+
+  // Field_Node returns the JSON stored in config/cycles.json. Older valid
+  // configurations predate cycle_type, sensor_ids and schedule; its
+  // CycleConfig dataclass supplies these defaults when loading the same file.
+  // Mirror those defaults here instead of rejecting the station's raw JSON.
+  const cycle_type = item.cycle_type === undefined ? 'leica' : item.cycle_type
+  const enabled = item.enabled === undefined ? true : item.enabled
+  const point_ids = item.point_ids === undefined ? [] : item.point_ids
+  const sensor_ids = item.sensor_ids === undefined ? [] : item.sensor_ids
+  const schedule = item.schedule == null ? { enabled: false } : item.schedule
+
+  if (typeof item.id !== 'string' || !item.id
+    || typeof item.name !== 'string'
+    || typeof item.interval_seconds !== 'number'
+    || !Number.isFinite(item.interval_seconds) || item.interval_seconds < 1
+    || !Number.isInteger(item.interval_seconds)
+    || (cycle_type !== 'leica' && cycle_type !== 'sensors')
+    || typeof enabled !== 'boolean'
+    || (item.device_id !== undefined && typeof item.device_id !== 'string')
+    || (item.setup_id !== undefined && typeof item.setup_id !== 'string')
+    || (item.face_mode !== undefined && typeof item.face_mode !== 'string')
+    || !Array.isArray(point_ids) || !point_ids.every((point_id) => typeof point_id === 'string')
+    || !Array.isArray(sensor_ids) || !sensor_ids.every((sensor_id) => typeof sensor_id === 'string')
+    || (item.sensor_id !== undefined && typeof item.sensor_id !== 'string')
+    || !_is_record(schedule)
+    || typeof schedule.enabled !== 'boolean'
+    || !['start_time', 'end_time', 'start_date', 'end_date'].every((field) => {
+      const value = schedule[field]
+      return value === undefined || typeof value === 'string'
+    })) {
+    return null
+  }
+
+  return {
+    ...item,
+    id: item.id,
+    name: item.name,
+    interval_seconds: item.interval_seconds,
+    cycle_type,
+    enabled,
+    point_ids,
+    sensor_ids,
+    schedule: schedule as StationCycleSchedule,
+  } as StationCycle
+}
+
 export async function read_station_cycles(connection: StationConnection): Promise<StationCycle[]> {
   const result = await station_request<unknown>(connection, `${STATION_API_PREFIX}/config/cycles`)
   if (!Array.isArray(result)) throw new Error('Станция вернула некорректный список циклов.')
-  const is_station_cycle = (item: unknown): item is StationCycle => {
-    if (typeof item !== 'object' || item === null) return false
-    const cycle = item as Record<string, unknown>
-    return typeof cycle.id === 'string'
-      && typeof cycle.name === 'string'
-      && (cycle.cycle_type === 'leica' || cycle.cycle_type === 'sensors')
-      && typeof cycle.enabled === 'boolean'
-      && (cycle.interval_seconds === undefined
-        || (typeof cycle.interval_seconds === 'number' && Number.isFinite(cycle.interval_seconds)))
-      && (cycle.device_id === undefined || typeof cycle.device_id === 'string')
-      && (cycle.setup_id === undefined || typeof cycle.setup_id === 'string')
-      && (cycle.face_mode === undefined || typeof cycle.face_mode === 'string')
-      && (cycle.point_ids === undefined
-        || (Array.isArray(cycle.point_ids) && cycle.point_ids.every((point_id) => typeof point_id === 'string')))
-      && (cycle.sensor_ids === undefined
-        || (Array.isArray(cycle.sensor_ids)
-          && cycle.sensor_ids.every((sensor_id) => typeof sensor_id === 'string')))
-      && (cycle.sensor_id === undefined || typeof cycle.sensor_id === 'string')
-      && (cycle.schedule === undefined || (
-        typeof cycle.schedule === 'object' && cycle.schedule !== null
-        && typeof (cycle.schedule as Record<string, unknown>).enabled === 'boolean'
-        && ['start_time', 'end_time', 'start_date', 'end_date'].every((field) => {
-          const value = (cycle.schedule as Record<string, unknown>)[field]
-          return value === undefined || typeof value === 'string'
-        })
-      ))
-  }
-  if (!result.every(is_station_cycle)) {
+  const cycles = result.map(_normalize_station_cycle)
+  if (cycles.some((cycle) => cycle === null)) {
     throw new Error('Станция вернула цикл, не соответствующий контракту Field_Node.')
   }
-  return result
+  return cycles as StationCycle[]
 }
 
 export async function read_station_recent_data(
