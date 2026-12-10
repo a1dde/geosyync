@@ -1,82 +1,158 @@
-# Mobile operator client: Field_Node station mode
+# Geosync_Web — мобильный клиент Field_Node
 
-## Purpose and product boundary
+## Назначение
 
-The mobile application is the field operator interface for a deployed Field_Node station. It uses the same station capabilities as GEOSYNC Control Desk, but communicates only over the station HTTP API after joining the station Wi-Fi network. GEOSYNC Control Desk remains useful for local development, diagnostics and test work; it is not a separate source of station business logic.
+`Geosync_Web` — Vue 3 + TypeScript интерфейс полевого оператора. В режиме Field_Node приложение напрямую обращается к HTTP API полевой станции. Центральный API, база данных центрального сервиса, Docker CLI и PowerShell не используются для команд станции.
 
-The mobile app does not connect directly to the database, serial port, GeoCOM transport or central GEOSYNC backend for station operations. All changes and instrument operations are executed and validated by Field_Node.
+## Навигация
 
-## Connection flow
+Каждая рабочая область имеет отдельный маршрут и экран:
 
-1. The operator joins the station Wi-Fi network in Android system settings. The app does not attempt to change the phone's Wi-Fi network itself.
-2. The operator opens **Узел** and either discovers `_geosync._tcp` services through Android `NsdManager`, or enters the station HTTP address manually.
-3. The app calls the public `/api/v1/discovery` endpoint. Its response provides the authoritative `api_base_url` for the current station address.
-4. The operator enters the station Bearer token manually. The token is not sent to public discovery; it is sent only with authenticated API requests.
-5. After a successful connection, the station address and token are kept in WebView `sessionStorage` for the current app session.
+| Маршрут | Раздел | Источник данных Field_Node |
+|---|---|---|
+| `/field-node` | Узел / подключение и состояние | `/discovery`, `/status`, `/system` |
+| `/station-config` | Общие параметры станции | `/config/station` |
+| `/connection` | Исходящая синхронизация | `/config/connection` |
+| `/wifi` | Wi-Fi | `/config/wifi` |
+| `/connections` | Тахеометры | `/config/devices`, фильтр TPS/Leica |
+| `/sensors` | Датчики | `/config/devices`, фильтр sensor |
+| `/points` | Пункты | `/config/points` |
+| `/setups` | Стояния | `/config/setups` |
+| `/schedule` | Расписание и циклы | `/config/cycles` |
+| `/operations` | Learn / Single Measure / Cycle start | `/tps/{id}/learn`, `/tps/{id}/measure`, `/cycles/{id}/run` |
+| `/data` | TPS observations, Cycles, справка и ZIP-экспорт | `/data/recent`, `/data/export` |
+| `/output` | Консоль и JSON-таблица | `/command` action `logs`, `/data/recent` |
 
-## Layers
+Группы намеренно не представлены как отдельная конфигурация: Field_Node не имеет раздела `groups` и не предоставляет API управления группами. Создание фиктивного экрана групп привело бы к расхождению UI и серверной модели. Если группировка точек нужна полевой станции, это отдельное расширение доменной модели и API.
 
-- **Presentation:** `src/views/station_view.vue` owns station connection, status, system diagnostics, catalogs, command shortcuts, cycle control, manual Learn/Measure, configuration PATCH, data export/deletion and result state.
-- **API/domain client:** `src/api/station_client.ts` validates station URLs, response contracts, station IDs and an explicit action/route allowlist. It owns Bearer headers, recent-data queries, configuration reads/PATCH, export requests and request/response errors.
-- **Native Android bridge:** `android/PreviewActivity.java` supplies mDNS discovery, authenticated HTTP transport and a restricted DownloadManager export action for the APK. It validates the API base URL and route/action allowlist, restricts cleartext HTTP to private/local addresses and returns operation results to Vue.
-- **Result presentation:** `station_result_panel.vue` renders JSON objects and arrays as a table. Log and console output is rendered as readable preformatted text.
-- **Responsive shell:** the same Vue screen and data contracts work in the desktop browser and phone WebView; narrow layouts use one-column forms, touch-friendly controls and stacked data cards.
+## Сессия станции
 
-## Control Desk parity in field mode
+- Оператор подключает телефон к Wi-Fi станции в системных настройках Android.
+- На экране «Узел» Android APK автоматически ищет `_geosync._tcp.local.` через `NsdManager`; браузерная версия не имеет универсального mDNS API и использует резервный ручной ввод адреса.
+- После DNS-SD разрешения Android Bridge возвращает IPv4, порт и доступные TXT-поля (`station_id`, `station_name`, `api_version`).
+- mDNS используется только для обнаружения адреса и порта станции. Сразу после выбора найденной станции приложение показывает поле Bearer-токена; проверка API выполняется только после ввода токена.
+- `GET /api/v1/discovery` возвращает идентификатор станции и канонический `api_base_url`. После discovery все защищённые запросы (`status`, `system`, конфигурация и операции) выполняются с `Authorization: Bearer <token>`. Сам discovery остаётся публичным маршрутом.
+- После ввода токена приложение проверяет авторизацию запросом `GET /api/v1/status`.
+- Адрес, API URL и токен хранятся в `sessionStorage` WebView на время сессии приложения.
+- Состояние активного подключения хранится в модуле `api/station_session.ts`, а не внутри route-компонента. Поэтому переходы между вкладками не сбрасывают соединение.
+- При запуске приложения сохранённая сессия восстанавливается проверкой Discovery + Status. Если проверка не проходит, рабочие вкладки остаются заблокированы до повторного подключения.
 
-The station screen provides the station-facing functions available in GEOSYNC Control Desk:
+## Архитектура клиента
 
-| Control Desk function | Mobile field equivalent |
-|---|---|
-| Station status | Status panel and command result |
-| Devices / cycles | Inventory panels and command shortcuts |
-| Outgoing connection / sync queue | Dedicated command shortcuts |
-| Config list / config show | Section selector for station, connection, Wi-Fi, devices, points, setups and cycles; full configuration JSON view |
-| Config PATCH | Field selector and JSON value editor; nested fields such as `schedule` can be patched |
-| Learn | Manual point ID, optional name/numeric ID, optional point creation, setup, face mode, ATR and operator confirmation before sending |
-| Measure single | Selected configured point, device, setup and face mode |
-| Run cycle | Per-cycle manual start action |
-| Recent data / recent cycles / TPS observations | Limit and record-kind filters, with JSON table and expandable raw records |
-| Station logs | Plain-text console output |
-| Full data export | Authenticated ZIP download to Android Downloads (or browser download through same-origin proxy) |
-| Delete all Measurements | Explicit destructive-action confirmation, then authenticated station command |
+### Слои
 
-The desktop-only `docker compose ps` action is intentionally not reproduced: it inspects the development computer's Docker host, not the deployed station API. The mobile app does not expose an arbitrary shell or arbitrary remote-command facility. Control Desk itself does not offer data import in its operator UI; the mobile parity target therefore includes the desktop's export and deletion operations, not the lower-level API import endpoint.
+- `api/station_client.ts` — типы контрактов, URL validation, route/action allowlist, Bearer auth, запросы и разбор ошибок.
+- `api/station_session.ts` — единое реактивное состояние соединения и восстановление сессии.
+- `api/station_output.ts` — последнее представление результата команды для вкладки вывода.
+- `views/station_home_view.vue` — подключение, состояние и диагностика станции.
+- `views/station_config_view.vue` — общий компонент редактора для самостоятельных конфигурационных маршрутов; конкретный раздел задаётся route props.
+- `views/station_operations_view.vue` — Learn, Single Measure и ручной запуск цикла.
+- `views/station_output_view.vue` — отдельная вкладка консоли и JSON-таблицы.
+- `components/station_result_panel.vue` — представление структурированных результатов и консольного вывода.
+- `android/PreviewActivity.java` — Android mDNS discovery, HTTP bridge и скачивание ZIP. Его allowlist должен оставаться согласованным с TypeScript-клиентом.
 
-## API boundaries
+### Конфигурационные изменения
 
-The mobile client uses:
+Экран конфигурации получает исходный раздел через `GET /api/v1/config/{section}`. Для изменения отдельного поля строится минимальный вложенный PATCH. В браузерной версии он отправляется на `PATCH /api/v1/config/{section}` или `PATCH /api/v1/config/{section}/{item_id}`. В Android APK используется совместимый HTTP command contract `POST /api/v1/command` с действием `patch_config`, поскольку реализация Java bridge основана на `HttpURLConnection` и не должна полагаться на поддержку нестандартного PATCH-метода на всех версиях Android:
 
-- `GET /api/v1/discovery`, `/status`, `/system`, `/config/{section}`, `/devices/discovered`, and `/data/recent?limit=...&kind=...`.
-- `POST /api/v1/cycles/{cycle_id}/run`.
-- `POST /api/v1/tps/{device_id}/learn` and `/measure`.
-- `POST /api/v1/command` for an explicit allowlist of station actions: status/system info, devices, cycles, outgoing connection, sync queue, logs, config reads, config PATCH, config section/device updates and measurement deletion.
-- `GET /api/v1/data/export` for the station ZIP archive.
+```json
+{
+  "action": "patch_config",
+  "payload": {
+    "section": "cycles",
+    "item_id": "cycle-01",
+    "patch": {
+      "schedule": {
+        "enabled": true
+      }
+    }
+  }
+}
+```
 
-The TypeScript client and Android bridge apply matching route/action allowlists. The bridge does not accept arbitrary URLs, shell commands or arbitrary HTTP methods. Long measurement calls retain an extended response timeout because the station performs physical instrument operations synchronously.
+Это сохраняет остальные поля объекта и позволяет редактировать вложенные параметры без замены всей конфигурации. Для boolean, чисел, строк, enum и массивов строк доступны специализированные редакторы. Сложные вложенные структуры пока сохраняют диагностический JSON-редактор. Значения и ограничения окончательно проверяет Field_Node.
 
-## Security and operational notes
+Устройства, пункты, стояния и циклы редактируются по стабильному ID. Общие разделы `station`, `connection` и `wifi` патчатся без `item_id`. Валидация и фактическая запись остаются ответственностью Field_Node.
 
-- The station API token is never sent to `/discovery`.
-- Cleartext HTTP is accepted by the APK only for private/local network addresses. Use a trusted station Wi-Fi network; HTTP does not encrypt the token or measurement payloads.
-- The token is held in session storage for the active app session and is not written to persistent local storage.
-- mDNS discovery is available only after the operator has joined the station network. Manual IP entry remains available if multicast discovery is unavailable.
-- Station operations are not retried automatically by the UI: a repeated Learn/Measure request could cause a second physical instrument operation.
-- Measurement deletion requires a separate confirmation. Export starts an Android DownloadManager task and places the ZIP in Downloads on modern Android versions.
+### Операции
 
-## Extension rules
+- Learn отправляет `point_id`, `setup_id`, `face_mode`, `use_atr` и, при необходимости, параметры создания пункта.
+- Single Measure отправляет один выбранный `point_id` в `point_ids`, а также `setup_id`, `face_mode`, `use_atr` и `allow_single_face`.
+- Cycle start вызывает `POST /api/v1/cycles/{cycle_id}/run`.
+- Долгие физические операции не повторяются автоматически. Повторный запуск может привести к повторному движению прибора и повторным измерениям.
 
-- Keep station HTTP state separate from the central GEOSYNC API client.
-- When adding a station route or command, update the allowlist in both `station_client.ts` and `PreviewActivity.java` and add tests for allowed and rejected requests.
-- Reuse `station_result_panel.vue` for JSON tables and console output.
-- Preserve visible in-progress state and prevent duplicate submissions for long-running operations.
+### Вывод
 
-## Расчёт координат неизвестного стояния
+Вкладка «Данные» отдельно показывает TPS observations и Cycles, объясняет их связь и предоставляет прямое скачивание ZIP через Android DownloadManager с опросом статуса до завершения или ошибки. В браузере экспорт использует Blob и может потребовать значительный объём памяти для больших архивов.
 
-В мобильном интерфейсе есть отдельная вкладка «Расчёт стояния». Она использует сохранённые успешные записи `kind=learn` из локального `/api/v1/data/recent?kind=learn` и не отправляет новые измерительные команды.
+Вкладка «Вывод» разделяет два режима:
+- **Консоль** — текст журнала станции, полученный действием `logs`.
+- **JSON-таблица** — последние записи `/data/recent`, включая TPS observations и Learn.
 
-Оператор выбирает не менее трёх разных фиксированных точек, для каждой проверяет/вводит известные координаты марки N/E/H и высоты прибора и отражателя. Из Learn используются усреднённые `hz_rad`, `v_rad` и `slope_distance_m`; снимки `point_snapshot` и `setup_snapshot` служат начальными значениями высот. Выполняется пространственная обратная засечка с нелинейным МНК по четырём неизвестным: N, E, H станции и `zerodir_rad`. Горизонтальный угол трактуется в принятой Field_Node конвенции `Hz = zerodir + atan2(ΔE, ΔN)`, вертикальный `V` — как зенитный угол Leica.
+Последний результат операции также публикуется в общем состоянии вывода и доступен после перехода на соответствующую вкладку. Для просмотра вложенных структур используется дерево JSON: каждый объект и массив можно сворачивать и раскрывать независимо; корневой объект открыт, вложенные ветви по умолчанию свёрнуты.
 
-Для устойчивого решения нужны три или более геометрически разнесённые, неколлинеарные точки с корректными наклонными расстояниями. Расчёт выдаёт RMS невязок; при RMS невязок выше 50 мм или вырожденной геометрии результат не принимается. Перед записью оператор выбирает Setup и подтверждает PATCH. Меняются только `northing`, `easting`, `height`, `zerodir_rad`; другие поля Setup сохраняются. Расчёт локальный в мобильном приложении, Field_Node остаётся источником измерений и конфигурации.
+## Безопасность
 
-Результат следует проверять по контрольной геодезической методике проекта: качество зависит от точности исходных координат, центрирования, высот, стабильности отражателя и геометрии засечки. Для производственного применения рекомендуется контрольная точка/независимая проверка после записи.
+- Bearer-токен не отправляется в Discovery.
+- В APK HTTP разрешён только в пределах локальных/private адресов согласно проверкам Android bridge. HTTP не шифрует токен и данные; используйте доверенную сеть станции.
+- Токен хранится только в `sessionStorage`, не в `localStorage`.
+- UI не предоставляет произвольный URL, произвольный HTTP method, shell или PowerShell.
+- Изменение конфигурации API-токена станции может потребовать переподключения с новым токеном.
+- Удаление данных и импорт не представлены в основных рабочих вкладках; разрушительные операции не должны добавляться без отдельного UX подтверждения.
+
+## Проверки и сопровождение
+
+После изменения маршрутов и station API необходимо:
+1. Выполнить `npm ci`.
+2. Выполнить `npm run typecheck`.
+3. Выполнить `npm test`.
+4. Выполнить `npm run build`.
+5. Для любого нового API-маршрута синхронно обновить allowlist `station_client.ts` и `android/PreviewActivity.java`.
+6. Проверить подключение в Android APK и в браузере через настроенный Vite same-origin proxy.
+
+Станция остаётся единственным источником истины для конфигурации, исполнения измерений и хранения результатов.
+
+
+## Табличный просмотр и выбор полей конфигурации
+
+Экран конфигурации станции (`station_config_view.vue`) отображает выбранную запись
+в виде таблицы с колонками «Поле», «Тип» и «Значение». Вложенные объекты раскрываются
+в строки с точечным путём (`connection.host`, `options.initialize`); массивы выводятся
+как JSON-значения. Секреты (token/password/secret/credential/private_key) маскируются.
+
+Редактирование выполняется через выпадающий список, а не произвольный ввод пути.
+Список допустимых путей задан явно в `FIELD_OPTIONS` и синхронизирован с моделями
+`Field_Node/geosync/station/config.py` и штатными JSON-конфигурациями. Для полей
+`devices`, `cycles`, `setups` и `points` PATCH применяется к выбранной записи;
+для одиночных разделов — к разделу целиком. Boolean, числовые, строковые и перечислимые поля редактируются специализированными контролами; `point_ids` и `sensor_ids` — списками элементов. Для секретных полей значение не подставляется в интерфейс и требуется явный ввод нового секрета. Сложные структуры пока остаются в JSON-режиме. Если в конфигурации присутствуют дополнительные
+поля, они отображаются в таблице, но не становятся автоматически редактируемыми:
+для этого поле необходимо явно добавить в `FIELD_OPTIONS` после проверки его
+поддержки и семантики на стороне Field_Node.
+
+## Создание новых конфигурационных записей
+
+В редакторе конфигурации доступно создание целой записи для разделов `cycles`, `points` и `setups` через кнопку «Добавить запись». Формы собирают структурированный объект без необходимости вручную писать JSON: цикл получает тип, интервал, устройство/датчики и список точек; точка создаётся как запись для последующего обучения; стояние получает координаты. Перед сохранением Field_Node повторно проверяет объект по модели `StationConfig` и ограничениям доменной конфигурации.
+
+Создание выполняется авторизованным запросом `POST /api/v1/config/{section}` с полным объектом записи. Для `setups` поле `id` используется как ключ словаря и не сохраняется как поле объекта. Идентификаторы должны быть уникальными. Для циклов проверяются существование TPS/датчиков/точек, тип цикла и интервал; новый цикл сохраняется в конфигурации и передаётся менеджеру циклов. Для точек и стояний также выполняются штатная проверка модели и сохранение конфигурации. ### Ручное добавление тахеометров и датчиков
+
+В разделе «Тахеометры» кнопка «Добавить вручную · новое подключение» открывает
+сначала полную форму подключения, а затем форму нового стояния тахеометра. Можно
+задать имя, тип линии (RS-232, RS-485 или TCP), порт/адрес, скорость, адрес на шине,
+состояние и параметры подключения без предварительного обнаружения прибора. После
+сохранения создаётся запись подключения, затем запись стояния с выбранными пунктом,
+циклом и высотой прибора. Автопоиск остаётся дополнительным способом заполнения
+параметров, а не обязательным условием создания.
+
+В разделе «Датчики» ручное добавление выполняется через выбор драйвера, измеряемой
+величины и пункта. При отсутствии подходящего подключения можно выбрать «Создать
+подключение»: встроенная форма позволяет задать тип линии и все параметры вручную,
+а также настройки опроса и специфические поля драйвера (например, Campbell). При
+сохранении создаются подключение и запись датчика, а параметры драйвера сохраняются
+в `config_json.sensor_config`. Совместимость типа линии с драйвером проверяется до
+сохранения. Таким образом, обнаружение датчика или тахеометра станцией не является
+предварительным условием ручного добавления.
+
+Эти формы создают рабочие записи в API Control Desk (`connections`, `sensors` и
+`TPS setups`); они не подменяют физическое обнаружение или тест связи. После создания
+рекомендуется отдельно выполнить тест подключения и проверить фактический обмен с
+прибором.

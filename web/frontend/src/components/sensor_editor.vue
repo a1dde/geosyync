@@ -216,7 +216,7 @@ async function confirm(): Promise<void> {
       </small>
     </label>
 
-    <label v-if="!has_inline_connection || (selected_driver && compatible_connections.length)" class="wide">
+    <label v-if="!has_inline_connection || selected_driver" class="wide">
       <span class="field-label">Подключение прибора</span>
       <select v-model="draft.connection">
         <option value="">{{ has_inline_connection ? 'Создать подключение' : 'Выберите подключение' }}</option>

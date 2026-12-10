@@ -25,6 +25,10 @@ export type DiscoveredStation = {
   host: string
   port: number
   base_url: string
+  station_id?: string
+  station_name?: string
+  api_version?: string
+  api_available?: boolean
 }
 
 export type StationCycleSchedule = {
@@ -138,6 +142,7 @@ type StationBridge = {
   ) => void
   discover: (request_id: string) => void
   download: (request_id: string, base_url: string, token: string, path: string) => void
+  downloadStatus?: (request_id: string, download_id: number) => void
 }
 
 declare global {
@@ -171,10 +176,20 @@ export class StationApiError extends Error {
 }
 
 export function load_station_connection(): StationConnection {
-  const raw_connection = sessionStorage.getItem(STATION_SESSION_KEY)
+  let raw_connection: string | null
+  try {
+    raw_connection = sessionStorage.getItem(STATION_SESSION_KEY)
+  } catch {
+    return { base_url: '', token: '' }
+  }
   if (!raw_connection) return { base_url: '', token: '' }
 
-  const parsed_connection: unknown = JSON.parse(raw_connection)
+  let parsed_connection: unknown
+  try {
+    parsed_connection = JSON.parse(raw_connection)
+  } catch {
+    throw new Error('Сохранённые параметры станции имеют неверный формат.')
+  }
   if (typeof parsed_connection !== 'object' || parsed_connection === null) {
     throw new Error('Сохранённые параметры станции имеют неверный формат.')
   }
@@ -191,7 +206,11 @@ export function save_station_connection(connection: StationConnection): void {
 }
 
 export function clear_station_connection(): void {
-  sessionStorage.removeItem(STATION_SESSION_KEY)
+  try {
+    sessionStorage.removeItem(STATION_SESSION_KEY)
+  } catch {
+    // The in-memory session can still be cleared when WebView storage is unavailable.
+  }
 }
 
 function _normalize_base_url(base_url: string): string {
@@ -247,6 +266,10 @@ function _is_discovered_station(candidate: unknown): candidate is DiscoveredStat
     && station.port > 0
     && station.port <= 65535
     && station.base_url === `http://${station.host}:${station.port}`
+    && (station.station_id === undefined || typeof station.station_id === 'string')
+    && (station.station_name === undefined || typeof station.station_name === 'string')
+    && (station.api_version === undefined || typeof station.api_version === 'string')
+    && (station.api_available === undefined || typeof station.api_available === 'boolean')
 }
 
 function _is_record(candidate: unknown): candidate is Record<string, unknown> {
@@ -290,8 +313,13 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
     ].includes(path) || config_section.test(path) || recent_data.test(path)
   }
   const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
+  if (method === 'PATCH') {
+    return new RegExp(`^${STATION_API_PREFIX}/config/(?:station|connection|wifi|setups)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|setups|cycles)/${encoded_id}$`).test(path)
+  }
   if (method === 'POST') {
-    return new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
+    return new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
@@ -420,7 +448,7 @@ async function _read_response<T>(status: number, response_body: string): Promise
 export async function station_request<T>(
   connection: StationConnection,
   path: string,
-  options: { method?: 'GET' | 'POST'; body?: unknown } = {},
+  options: { method?: 'GET' | 'POST' | 'PATCH'; body?: unknown } = {},
 ): Promise<T> {
   const root_url = _normalize_base_url(connection.base_url)
   const api_base_url = connection.api_base_url
@@ -715,8 +743,39 @@ export async function patch_station_config(
   patch: Record<string, unknown>,
   item_id?: string,
 ): Promise<unknown> {
-  return run_station_command(connection, 'patch_config', {
-    section, ...(item_id ? { item_id } : {}), patch,
+  // The Android WebView bridge uses HttpURLConnection, whose supported request
+  // methods vary by Android release. Keep the existing HTTP command contract on
+  // APK; browsers use the native PATCH endpoints exposed by Field_Node.
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'patch_config', {
+      section, ...(item_id ? { item_id } : {}), patch,
+    })
+  }
+  const safe_section = encodeURIComponent(section)
+  const path = item_id
+    ? `${STATION_API_PREFIX}/config/${safe_section}/${encodeURIComponent(item_id)}`
+    : `${STATION_API_PREFIX}/config/${safe_section}`
+  return station_request<unknown>(connection, path, { method: 'PATCH', body: patch })
+}
+
+export async function create_station_device_config(
+  connection: StationConnection,
+  device: Record<string, unknown>,
+): Promise<unknown> {
+  const id = String(device.id ?? '').trim()
+  if (!id) throw new Error('Укажите идентификатор прибора.')
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/devices/${encodeURIComponent(id)}/config`, {
+    method: 'POST', body: device,
+  })
+}
+
+export async function create_station_config_entry(
+  connection: StationConnection,
+  section: Extract<StationConfigSection, 'cycles' | 'points' | 'setups'>,
+  entry: Record<string, unknown>,
+): Promise<unknown> {
+  return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`, {
+    method: 'POST', body: entry,
   })
 }
 
@@ -747,8 +806,41 @@ export async function download_station_export(connection: StationConnection): Pr
       pending_requests.set(request_id, { resolve, reject, timeout_id })
       bridge.download(request_id, api_base_url, connection.token, '/data/export')
     })
-    const download_result = await _read_response<{ message?: string }>(response.status, response.body)
-    return download_result.message ?? 'Архив отправлен в загрузки Android.'
+    const download_result = await _read_response<{ message?: string; download_id?: number }>(response.status, response.body)
+    if (!Number.isSafeInteger(download_result.download_id) || !download_result.download_id) {
+      throw new Error('Android не вернул идентификатор загрузки архива.')
+    }
+    const download_id = download_result.download_id
+    if (!bridge.downloadStatus) throw new Error('APK не поддерживает проверку завершения скачивания. Обновите Android-приложение.')
+    const started_at = Date.now()
+    while (Date.now() - started_at < 15 * 60_000) {
+      const status_request_id = `station-${++next_request_id}`
+      const status_response = await new Promise<StationBridgeResponse>((resolve, reject) => {
+        const timeout_id = setTimeout(() => {
+          pending_requests.delete(status_request_id)
+          reject(new Error('Не удалось получить статус скачивания архива.'))
+        }, 10_000)
+        pending_requests.set(status_request_id, { resolve, reject, timeout_id })
+        try {
+          bridge.downloadStatus!(status_request_id, download_id)
+        } catch (error) {
+          clearTimeout(timeout_id)
+          pending_requests.delete(status_request_id)
+          reject(error instanceof Error ? error : new Error('Не удалось проверить статус загрузки.'))
+        }
+      })
+      const download_status = await _read_response<{ state: string; reason?: number; local_uri?: string }>(
+        status_response.status, status_response.body,
+      )
+      if (download_status.state === 'successful') {
+        return `Архив успешно скачан. ${download_status.local_uri || 'Файл сохранён в загрузках Android.'}`
+      }
+      if (download_status.state === 'failed') {
+        throw new Error(`Android не смог скачать архив (код ошибки ${download_status.reason ?? 'неизвестен'}).`)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500))
+    }
+    throw new Error('Скачивание архива не завершилось за 15 минут. Проверьте уведомления Android.')
   }
   const dev_station_target = import.meta.env.DEV && import.meta.env.VITE_DEV_STATION_TARGET
   const use_dev_proxy = Boolean(

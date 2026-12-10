@@ -115,10 +115,12 @@ td {
 th {
   position: sticky;
   top: 0;
-  background: var(--header-bg);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
+  background: #dce9f2;
+  color: #20394f;
+  border-bottom: 2px solid #b7cbdc;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: .035em;
 }
 
 tbody tr:last-child td {

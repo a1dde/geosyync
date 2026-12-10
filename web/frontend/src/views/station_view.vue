@@ -40,6 +40,7 @@ import {
   type StationRecord,
 } from '@/api/station_client'
 import PageHeader from '@/components/page_header.vue'
+import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 
 const connection = ref<StationConnection>({ base_url: '', token: '' })
@@ -364,7 +365,6 @@ const instrument_devices = computed(() =>
 )
 
 const detected_devices = computed(() => device_discovery.value?.detected ?? [])
-const selected_point_exists = computed(() => points.value.some((point) => point.id === selected_point_id.value))
 
 const sensor_devices = computed(() =>
   devices.value.filter((device) =>
@@ -1198,7 +1198,7 @@ onMounted(() => {
             <span>ID: {{ point.id }}</span>
             <details>
               <summary>Координаты и параметры</summary>
-              <pre>{{ format_catalog_record(point) }}</pre>
+              <JsonTreeViewer :value="point" />
             </details>
           </li>
         </ul>
@@ -1213,7 +1213,7 @@ onMounted(() => {
             <span>ID: {{ setup.id }}</span>
             <details>
               <summary>Параметры установки</summary>
-              <pre>{{ format_catalog_record(setup) }}</pre>
+              <JsonTreeViewer :value="setup" />
             </details>
           </li>
         </ul>
@@ -1422,7 +1422,7 @@ onMounted(() => {
           </dl>
           <details class="raw-record">
             <summary>Исходные данные</summary>
-            <pre>{{ raw_payload(record) }}</pre>
+            <JsonTreeViewer :value="record" />
           </details>
         </details>
       </section>

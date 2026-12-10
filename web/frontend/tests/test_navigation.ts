@@ -8,13 +8,8 @@ import { NAVIGATION, NAV_GROUPS, get_items_in_group } from '@/navigation'
 import { routes } from '@/router'
 
 const EXPECTED_ORDER = [
-  'Узел',
-  'Тахеометры',
-  'Датчики',
-  'Пункты',
-  'Группы',
-  'Расписание',
-  'Цикл',
+  'Узел', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
+  'Пункты', 'Стояния', 'Расписание', 'Операции', 'Данные', 'Вывод',
 ] as const
 
 const QUARANTINED = [
@@ -38,14 +33,10 @@ describe('navigation', () => {
   it('assigns the tabs to the SETUP and FIELD groups only', () => {
     expect(NAV_GROUPS).toEqual(['SETUP', 'FIELD'])
     expect(get_items_in_group('SETUP').map((item) => item.label)).toEqual([
-      'Узел',
-      'Тахеометры',
-      'Датчики',
-      'Пункты',
-      'Группы',
-      'Расписание',
+      'Узел', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
+      'Пункты', 'Стояния', 'Расписание',
     ])
-    expect(get_items_in_group('FIELD').map((item) => item.label)).toEqual(['Цикл'])
+    expect(get_items_in_group('FIELD').map((item) => item.label)).toEqual(['Операции', 'Данные', 'Вывод'])
   })
 
   it('groups the tabs in the sidebar without changing their order', () => {

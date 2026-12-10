@@ -962,8 +962,8 @@ onMounted(async () => {
                 @click="start_instrument()">
           {{ is_tps ? 'Добавить тахеометр' : 'Добавить датчик' }}
         </button>
-        <button v-if="is_tps && available_connections_for_tps.length" class="btn" type="button"
-                @click="start_instrument(true)">Добавить с новым подключением</button>
+        <button v-if="is_tps" class="btn" type="button"
+                @click="start_instrument(true)">Добавить вручную · новое подключение</button>
         <button
           class="btn"
           :disabled="connections.is_loading.value"
@@ -1299,7 +1299,7 @@ h2 {
 .orientation-result h3 { margin: 14px 0 6px; font-size: 13px; }
 .orientation-result table { width: 100%; border-collapse: collapse; }
 .orientation-result th, .orientation-result td { padding: 5px 7px; border: 1px solid var(--border); text-align: left; font-size: 12px; overflow-wrap: anywhere; }
-.orientation-result th { color: var(--text-secondary); font-weight: 600; }.orientation-result .numeric { text-align: right; }
+.orientation-result th { background:#dce9f2; color:#20394f; border-bottom:2px solid #b7cbdc; font-weight:750; }.orientation-result .numeric { text-align: right; }
 
 @media (max-width: 820px) {
   .layout {

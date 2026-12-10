@@ -1,43 +1,29 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 
 import { NAVIGATION } from '@/navigation'
 import AppShell from '@/components/app_shell.vue'
-
-const mocks = vi.hoisted(() => ({
-  current_project: vi.fn<() => Promise<string>>(),
-}))
-
-vi.mock('@/api/client', () => ({
-  api: {
-    current_project: mocks.current_project,
-  },
-}))
+import { station_connected, station_name, deactivate_station_session } from '@/api/station_session'
 
 const DummyView = defineComponent(() => () => h('div'))
 
-describe('app shell project context', () => {
+describe('app shell station session', () => {
   let wrapper: ReturnType<typeof mount> | undefined
-
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
-    vi.clearAllMocks()
+    deactivate_station_session()
   })
 
-  it('skips project loading on Узел and loads it on other sections', async () => {
-    mocks.current_project.mockResolvedValue('Тестовый объект')
-
+  it('keeps configuration tabs unavailable until the station is connected', async () => {
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
         { path: '/', redirect: '/field-node' },
         ...NAVIGATION.map((item) => ({
-          path: item.path,
-          name: item.name,
-          component: DummyView,
+          path: item.path, name: item.name, component: DummyView,
           meta: { label: item.label, group: item.group },
         })),
       ],
@@ -45,20 +31,12 @@ describe('app shell project context', () => {
     wrapper = mount(AppShell, { global: { plugins: [router] } })
     await router.push('/field-node')
     await flushPromises()
+    expect(wrapper.findAll('.nav-item-disabled')).toHaveLength(NAVIGATION.length - 1)
 
-    expect(mocks.current_project).not.toHaveBeenCalled()
-    expect(wrapper.text()).not.toContain('Тестовый объект')
-
-    await router.push('/points')
+    station_name.value = 'Field station'
+    station_connected.value = true
     await flushPromises()
-
-    expect(mocks.current_project).toHaveBeenCalledTimes(1)
-    expect(wrapper.text()).toContain('Тестовый объект')
-
-    await router.push('/field-node')
-    await flushPromises()
-
-    expect(wrapper.text()).not.toContain('Тестовый объект')
-    expect(mocks.current_project).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('Field station')
+    expect(wrapper.findAll('.nav-item-disabled')).toHaveLength(0)
   })
 })

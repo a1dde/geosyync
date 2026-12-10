@@ -1,27 +1,25 @@
-# Локальный просмотр фронтенда
+# GEOSYNC Web — Field_Node operator client
 
-В PowerShell из корня проекта:
+`Geosync_Web` is the Vue 3 + TypeScript mobile/web operator client for a deployed Field_Node station.
 
-```powershell
+## Local development
+
+```bash
 cd web/frontend
 npm ci
 npm run dev -- --host 127.0.0.1
 ```
 
-[http://127.0.0.1:5173](http://127.0.0.1:5173).
+Open `http://127.0.0.1:5173`.
 
-```Сборка APK
-npm --prefix web/frontend ci
-.\web\frontend\android\build_apk.ps1
-```
+Build the Android APK from the repository root with the Android build script documented in `web/frontend/android/`.
 
+## Field operation
 
-## Mobile field operator mode
+The operator connects to the station from **Узел** using mDNS discovery or the station HTTP address and its Bearer token. After a successful authenticated status check, the configuration and field-operation tabs become available. The active station session is shared by the application shell and all routes, so navigation does not disconnect the station.
 
-The **Узел** screen is the field operator client for a deployed Field_Node station. After joining the station Wi-Fi network, the operator discovers the station over mDNS or enters its IP address, supplies the station Bearer token, and then uses the station HTTP API. It covers the station-facing Control Desk workflow: status and diagnostics, devices/cycles/connection/queue commands, configuration viewing and PATCH for all station sections, Learn, Measure single, cycle execution and schedules, recent data/log inspection, full ZIP export and confirmed Measurements deletion. JSON responses are displayed in tables and log output in a console-style panel.
+The interface has separate routes for station parameters, upstream connection, Wi-Fi, total stations, sensors, points, setups, schedules, instrument operations and output. Learn, Single Measure and Cycle start are grouped under **Операции**. **Вывод** separates station log text from structured JSON records.
 
-The mobile app intentionally does not expose the development computer's Docker controls or arbitrary remote shell commands. See `docs/mobile_station_architecture.md` for the API allowlist, connection sequence and security boundaries.
+All station operations are direct HTTP requests to Field_Node. The mobile app does not invoke PowerShell, Docker commands or Control Desk CLI commands. Field_Node remains responsible for configuration validation, instrument control and data persistence.
 
-### Расчёт стояния в мобильном операторе
-
-Отдельная вкладка «Расчёт стояния» выполняет пространственную обратную засечку по сохранённым Learn для минимум трёх известных фиксированных точек. Оператор вводит координаты и проверяет высоты, просматривает рассчитанные N/E/H и `zerodir_rad`, затем подтверждает запись четырёх параметров в выбранный Setup через PATCH. Это не автоматическое изменение конфигурации: без явного подтверждения PATCH не отправляется.
+See [`docs/mobile_station_architecture.md`](docs/mobile_station_architecture.md) for route mapping, session lifecycle, API contracts and security boundaries.

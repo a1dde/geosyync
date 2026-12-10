@@ -341,10 +341,13 @@ describe('station API client', () => {
 
   it('starts an authenticated native download for the full station data archive', async () => {
     const download = vi.fn((request_id: string) => {
-      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ message: 'download queued' }))
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ message: 'download queued', download_id: 42 }))
     })
-    window.GeosyncStationBridge = { request: vi.fn(), discover: vi.fn(), download }
-    await expect(download_station_export(SAME_ORIGIN_CONNECTION)).resolves.toBe('download queued')
+    const downloadStatus = vi.fn((request_id: string) => {
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ state: 'successful', local_uri: 'content://downloads/42' }))
+    })
+    window.GeosyncStationBridge = { request: vi.fn(), discover: vi.fn(), download, downloadStatus }
+    await expect(download_station_export(SAME_ORIGIN_CONNECTION)).resolves.toContain('Архив успешно скачан.')
     expect(download).toHaveBeenCalledWith(
       expect.stringMatching(/^station-\d+$/),
       `${SAME_ORIGIN_CONNECTION.base_url}/api/v1`,
@@ -379,14 +382,13 @@ describe('station API client', () => {
     })).rejects.toThrow('Этот маршрут станции не разрешён клиентом.')
   })
 
-  it('supports validated PATCH fields beyond cycle schedules', async () => {
+  it('uses the station PATCH endpoint for partial configuration updates in browsers', async () => {
     const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { updated: true } }))
     vi.stubGlobal('fetch', fetch_mock)
     await patch_station_config(SAME_ORIGIN_CONNECTION, 'setups', { park_after_cycle: false }, 'setup-01')
-    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toMatchObject({
-      action: 'patch_config',
-      payload: { section: 'setups', item_id: 'setup-01', patch: { park_after_cycle: false } },
-    })
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/config/setups/setup-01`)
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'PATCH' })
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toEqual({ park_after_cycle: false })
   })
 
   it('renders station logs as plain console output', async () => {

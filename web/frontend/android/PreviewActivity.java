@@ -2,6 +2,7 @@ package app.geosyync.preview;
 
 import android.app.Activity;
 import android.content.Context;
+import android.database.Cursor;
 import android.app.DownloadManager;
 import android.net.Uri;
 import android.os.Environment;
@@ -117,6 +118,7 @@ public final class PreviewActivity extends Activity {
         private final Handler main_handler = new Handler(Looper.getMainLooper());
         private final ArrayDeque<NsdServiceInfo> resolve_queue = new ArrayDeque<>();
         private final Set<String> queued_services = new HashSet<>();
+        private final Set<String> lost_services = new HashSet<>();
         private final List<JSONObject> discovered_stations = new ArrayList<>();
         private NsdManager nsd_manager;
         private WifiManager.MulticastLock multicast_lock;
@@ -222,6 +224,42 @@ public final class PreviewActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void downloadStatus(String request_id, long download_id) {
+            if (request_id == null || !request_id.matches("station-[0-9]+") || download_id <= 0) return;
+            station_executor.execute(() -> {
+                DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                if (manager == null) {
+                    send_response(request_id, 503, "{\"detail\":\"Android DownloadManager недоступен.\"}");
+                    return;
+                }
+                try (Cursor cursor = manager.query(new DownloadManager.Query().setFilterById(download_id))) {
+                    if (cursor == null || !cursor.moveToFirst()) {
+                        send_response(request_id, 404, "{\"detail\":\"Загрузка не найдена.\"}");
+                        return;
+                    }
+                    int status_index = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                    int reason_index = cursor.getColumnIndex(DownloadManager.COLUMN_REASON);
+                    int uri_index = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI);
+                    int status = status_index >= 0 ? cursor.getInt(status_index) : -1;
+                    int reason = reason_index >= 0 ? cursor.getInt(reason_index) : 0;
+                    String local_uri = uri_index >= 0 ? cursor.getString(uri_index) : "";
+                    String state = status == DownloadManager.STATUS_SUCCESSFUL ? "successful"
+                        : status == DownloadManager.STATUS_FAILED ? "failed"
+                        : status == DownloadManager.STATUS_PAUSED ? "paused"
+                        : status == DownloadManager.STATUS_RUNNING ? "running" : "pending";
+                    JSONObject result = new JSONObject();
+                    result.put("state", state);
+                    result.put("reason", reason);
+                    result.put("local_uri", local_uri == null ? "" : local_uri);
+                    send_response(request_id, 200, result.toString());
+                } catch (Exception error) {
+                    send_response(request_id, 500, new JSONObject()
+                        .put("detail", error.getMessage() == null ? "Не удалось проверить загрузку." : error.getMessage()).toString());
+                }
+            });
+        }
+
+        @JavascriptInterface
         public void discover(String request_id) {
             if (request_id == null || !request_id.matches("station-[0-9]+")) return;
             web_view.post(() -> start_discovery(request_id));
@@ -239,6 +277,7 @@ public final class PreviewActivity extends Activity {
             discovery_request_id = request_id;
             resolve_queue.clear();
             queued_services.clear();
+            lost_services.clear();
             discovered_stations.clear();
             resolving_service = false;
             WifiManager wifi_manager = (WifiManager) getApplicationContext()
@@ -263,14 +302,30 @@ public final class PreviewActivity extends Activity {
                 @Override
                 public void onServiceFound(NsdServiceInfo service_info) {
                     if (!request_id.equals(discovery_request_id)
-                            || !STATION_SERVICE_TYPE.equals(service_info.getServiceType())
-                            || !queued_services.add(service_info.getServiceName())) return;
+                            || !STATION_SERVICE_TYPE.equals(service_info.getServiceType())) return;
+                    String service_name = service_info.getServiceName();
+                    lost_services.remove(service_name);
+                    if (!queued_services.add(service_name)) return;
                     resolve_queue.addLast(service_info);
                     resolve_next_service(request_id);
                 }
 
                 @Override
                 public void onServiceLost(NsdServiceInfo service_info) {
+                    if (!request_id.equals(discovery_request_id) || service_info == null) return;
+                    String lost_name = service_info.getServiceName();
+                    lost_services.add(lost_name);
+                    queued_services.remove(lost_name);
+                    for (int index = discovered_stations.size() - 1; index >= 0; index--) {
+                        JSONObject station = discovered_stations.get(index);
+                        if (lost_name.equals(station.optString("service_name"))) {
+                            discovered_stations.remove(index);
+                        }
+                    }
+                    java.util.Iterator<NsdServiceInfo> iterator = resolve_queue.iterator();
+                    while (iterator.hasNext()) {
+                        if (lost_name.equals(iterator.next().getServiceName())) iterator.remove();
+                    }
                 }
 
                 @Override
@@ -303,6 +358,16 @@ public final class PreviewActivity extends Activity {
             }
         }
 
+        private void put_txt_value(JSONObject target, java.util.Map<String, byte[]> attributes, String key) {
+            if (attributes == null) return;
+            byte[] value = attributes.get(key);
+            if (value == null || value.length == 0) return;
+            String decoded = new String(value, StandardCharsets.UTF_8).trim();
+            if (!decoded.isEmpty()) {
+                try { target.put(key, decoded); } catch (org.json.JSONException ignored) { }
+            }
+        }
+
         private void resolve_next_service(String request_id) {
             if (!request_id.equals(discovery_request_id) || resolving_service
                     || resolve_queue.isEmpty() || nsd_manager == null) return;
@@ -322,7 +387,8 @@ public final class PreviewActivity extends Activity {
                         if (!request_id.equals(discovery_request_id)) return;
                         InetAddress address = resolved_service.getHost();
                         int port = resolved_service.getPort();
-                        if (address instanceof Inet4Address && port > 0 && port <= 65535) {
+                        if (!lost_services.contains(resolved_service.getServiceName())
+                                && address instanceof Inet4Address && port > 0 && port <= 65535) {
                             String host = address.getHostAddress();
                             JSONObject station = new JSONObject();
                             try {
@@ -330,7 +396,20 @@ public final class PreviewActivity extends Activity {
                                 station.put("host", host);
                                 station.put("port", port);
                                 station.put("base_url", "http://" + host + ":" + port);
-                                discovered_stations.add(station);
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                                    java.util.Map<String, byte[]> attributes = resolved_service.getAttributes();
+                                    put_txt_value(station, attributes, "station_id");
+                                    put_txt_value(station, attributes, "station_name");
+                                    put_txt_value(station, attributes, "api_version");
+                                }
+                                boolean duplicate = false;
+                                for (JSONObject existing : discovered_stations) {
+                                    if (existing.optString("service_name").equals(resolved_service.getServiceName())) {
+                                        duplicate = true;
+                                        break;
+                                    }
+                                }
+                                if (!duplicate) discovered_stations.add(station);
                             } catch (org.json.JSONException ignored) {
                                 // The fixed primitive fields cannot fail JSON serialization.
                             }
@@ -422,7 +501,10 @@ public final class PreviewActivity extends Activity {
         boolean allowed_write = "POST".equals(method)
             && (is_cycle_run_path(api_route) || is_tps_operation_path(api_route)
                 || ("/command".equals(api_route) && is_allowed_station_command(body)));
-        if (!allowed_get && !allowed_write) {
+        boolean allowed_patch = "PATCH".equals(method)
+            && (api_route.matches("/config/(station|connection|wifi|setups)")
+                || api_route.matches("/config/(devices|points|setups|cycles)/[A-Za-z0-9._~-]{1,128}"));
+        if (!allowed_get && !allowed_write && !allowed_patch) {
             throw new IOException("Маршрут или метод запроса к станции не разрешён.");
         }
         if (body != null && body.length() > 65536) {

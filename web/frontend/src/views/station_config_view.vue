@@ -1,0 +1,538 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import PageHeader from '@/components/page_header.vue'
+import JsonTreeViewer from '@/components/json_tree_viewer.vue'
+import StationResultPanel from '@/components/station_result_panel.vue'
+import CompactSelect from '@/components/compact_select.vue'
+import {
+  create_station_config_entry, create_station_device_config, patch_station_config, read_station_config_section, type StationConfigSection,
+} from '@/api/station_client'
+import { station_connected, station_connection } from '@/api/station_session'
+import { publish_station_output } from '@/api/station_output'
+
+const props = withDefaults(defineProps<{
+  section: StationConfigSection
+  title: string
+  device_kind?: 'tps' | 'sensor'
+}>(), { device_kind: undefined })
+
+const raw = ref<unknown>(null)
+const selected_id = ref('')
+const field_path = ref('')
+const patch_json = ref('null')
+const editor_text = ref('')
+const editor_array = ref<string[]>([])
+const editor_boolean = ref(false)
+const editor_number = ref('')
+const loading = ref(false)
+const saving = ref(false)
+const error = ref('')
+const message = ref('')
+const creating = ref(false)
+const create_id = ref('')
+const create_name = ref('')
+const create_cycle_type = ref<'leica' | 'sensors'>('leica')
+const create_device_id = ref('')
+const create_point_ids = ref<string[]>([])
+const create_sensor_ids = ref<string[]>([])
+const create_interval = ref('600')
+const create_enabled = ref(false)
+const create_northing = ref('0')
+const create_easting = ref('0')
+const create_height = ref('0')
+const create_device_kind = ref<'tps' | 'sensor'>('tps')
+const create_driver = ref('')
+const create_connection_type = ref('serial')
+const create_serial_port = ref('/dev/ttyUSB0')
+const create_baud = ref('9600')
+const create_bus_address = ref('1')
+const create_host = ref('192.168.1.100')
+const create_port = ref('10001')
+const create_devices = ref<Record<string, unknown>[]>([])
+const create_points = ref<Record<string, unknown>[]>([])
+
+type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
+type FieldOption = { path: string; label: string }
+type ConfigRow = { path: string; type: string; value: string }
+
+// Editable paths are intentionally explicit and mirror Field_Node config models
+// and shipped config examples. This prevents arbitrary/typo-prone path editing.
+const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
+  station: [
+    ['station_id', 'Идентификатор станции'], ['station_name', 'Название станции'],
+    ['data_dir', 'Каталог данных'], ['data_format', 'Формат данных'], ['log_level', 'Уровень логирования'],
+    ['api_host', 'TCP API: адрес'], ['api_port', 'TCP API: порт'],
+    ['http_api_host', 'HTTP API: адрес'], ['http_api_port', 'HTTP API: порт'],
+    ['http_api_advertise_host', 'HTTP API: внешний адрес'], ['api_token', 'Токен API'],
+    ['manager_restart_seconds', 'Перезапуск менеджера, сек.'], ['local_socket_path', 'Локальный socket'],
+    ['config_version', 'Версия конфигурации'],
+  ].map(([path, label]) => ({ path, label })),
+  connection: [
+    ['server_host', 'Адрес сервера'], ['server_port', 'Порт сервера'], ['server_token', 'Токен сервера'],
+    ['server_reconnect_seconds', 'Интервал переподключения, сек.'], ['heartbeat_interval', 'Интервал heartbeat, сек.'],
+  ].map(([path, label]) => ({ path, label })),
+  wifi: [
+    ['enabled', 'Wi-Fi включён'], ['interface', 'Сетевой интерфейс'], ['ssid', 'Имя сети (SSID)'],
+    ['address', 'IP-адрес / маска'], ['channel', 'Канал'], ['country_code', 'Код страны'],
+  ].map(([path, label]) => ({ path, label })),
+  devices: [
+    ['kind', 'Тип устройства'], ['name', 'Название'], ['enabled', 'Устройство включено'], ['driver', 'Драйвер'],
+    ['connection.type', 'Тип подключения'], ['connection.host', 'Адрес подключения'],
+    ['connection.port', 'Порт подключения'], ['connection.serial_port', 'Последовательный порт'], ['connection.baud', 'Скорость порта'],
+    ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
+    ['connection.tcp_host', 'TCP-адрес'], ['connection.tcp_port', 'TCP-порт'],
+    ['options.initialize', 'Инициализация при подключении'], ['options.setup_id', 'Стояние по умолчанию'],
+    ['options.face_mode', 'Режим круга'], ['options.use_atr', 'Использовать ATR'],
+    ['options.search_rad', 'Радиус поиска'], ['options.verify_aim', 'Проверять наведение'],
+    ['options.allow_single_face', 'Разрешить измерение одним кругом'],
+    ['options.observation_name', 'Название наблюдения'],
+    ['options.scheduled_by_cycles', 'Управление расписанием циклов'],
+  ].map(([path, label]) => ({ path, label })),
+  points: [
+    ['numeric_id', 'Числовой идентификатор'], ['name', 'Название'], ['northing', 'Северная координата'],
+    ['easting', 'Восточная координата'], ['height', 'Высота'], ['reflector_height_m', 'Высота отражателя, м'],
+    ['lens_shift_mm', 'Смещение призмы, мм'], ['learn_only', 'Только ручное обучение'],
+    ['scan_hz_rad', 'Горизонтальный угол наведения, рад'], ['scan_v_rad', 'Вертикальный угол наведения, рад'],
+    ['learned_at', 'Время обучения'], ['learned_faces', 'Данные обучения по кругам'],
+  ].map(([path, label]) => ({ path, label })),
+  setups: [
+    ['name', 'Название'], ['northing', 'Северная координата'], ['easting', 'Восточная координата'],
+    ['height', 'Высота'], ['zerodir_rad', 'Ориентирование, рад'], ['instrument_height_m', 'Высота инструмента, м'],
+    ['save_raw_data', 'Сохранять исходные данные'], ['park_after_cycle', 'Парковать после цикла'], ['point_ids', 'Список точек'],
+  ].map(([path, label]) => ({ path, label })),
+  cycles: [
+    ['name', 'Название'], ['interval_seconds', 'Интервал, сек.'], ['enabled', 'Цикл включён'],
+    ['device_id', 'Устройство тахеометра'], ['point_ids', 'Список точек'], ['face_mode', 'Режим круга'],
+    ['setup_id', 'Стояние'], ['cycle_type', 'Тип цикла'], ['sensor_ids', 'Список датчиков'],
+    ['schedule.enabled', 'Расписание включено'], ['schedule.start_time', 'Время начала'],
+    ['schedule.end_time', 'Время окончания'], ['schedule.start_date', 'Дата начала'],
+    ['schedule.end_date', 'Дата окончания'],
+  ].map(([path, label]) => ({ path, label })),
+}
+const field_options = computed(() => FIELD_OPTIONS[props.section])
+const entry_select_options = computed(() => entries.value.map((entry) => ({ value: entry.id, label: `${entry.label} · ${entry.id}` })))
+const field_labels = computed(() => new Map(FIELD_OPTIONS[props.section].map((field) => [field.path, field.label])))
+const config_rows = computed<ConfigRow[]>(() => {
+  if (!selected.value) return []
+  const rows: ConfigRow[] = []
+  const visit = (value: unknown, path: string) => {
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+      for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+        visit(child, path ? `${path}.${key}` : key)
+      }
+      return
+    }
+    const type = value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
+    const display = typeof value === 'string' ? value : JSON.stringify(redact_secrets(value))
+    rows.push({ path, type: type === 'boolean' ? 'boolean' : type, value: display ?? '—' })
+  }
+  visit(redact_secrets(selected.value.value), '')
+  return rows
+})
+const entries = computed<ConfigEntry[]>(() => {
+  const value = raw.value
+  if (Array.isArray(value)) {
+    return value.filter((item): item is Record<string, unknown> =>
+      typeof item === 'object' && item !== null && !Array.isArray(item))
+      .filter((item) => {
+        if (props.section !== 'devices' || !props.device_kind) return true
+        const kind = String(item.kind ?? '').toLowerCase()
+        const tps = ['tps', 'leica', 'total_station'].includes(kind)
+        return props.device_kind === 'tps' ? tps : !tps
+      })
+      .map((item) => ({ id: String(item.id ?? ''), label: String(item.name ?? item.id ?? 'Элемент'), value: item }))
+  }
+  if (typeof value !== 'object' || value === null) return []
+  const record = value as Record<string, unknown>
+  if (props.section === 'setups') {
+    return Object.entries(record).filter(([, item]) => typeof item === 'object' && item !== null && !Array.isArray(item))
+      .map(([id, item]) => ({ id, label: String((item as Record<string, unknown>).name ?? id), value: item as Record<string, unknown> }))
+  }
+  return [{ id: '', label: props.title, value: record }]
+})
+const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value) ?? entries.value[0] ?? null)
+const is_collection = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
+const can_create_entry = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
+
+const is_secret_field = (field: string): boolean => /token|password|secret|credential|private_key/i.test(field)
+function redact_secrets(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redact_secrets)
+  if (typeof value !== 'object' || value === null) return value
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, child]) =>
+    [key, is_secret_field(key) && child ? '••••••••' : redact_secrets(child)]))
+}
+function read_path(record: Record<string, unknown>, path: string): unknown {
+  return path.split('.').reduce<unknown>((current, part) => {
+    if (typeof current !== 'object' || current === null || Array.isArray(current)) return undefined
+    return (current as Record<string, unknown>)[part]
+  }, record)
+}
+const selected_field_value = computed(() => selected.value && field_path.value
+  ? read_path(selected.value.value, field_path.value) : undefined)
+const field_is_array = computed(() => ['point_ids', 'sensor_ids'].includes(field_path.value)
+  || (Array.isArray(selected_field_value.value)
+    && selected_field_value.value.every((item) => typeof item === 'string')))
+const field_is_boolean = computed(() => typeof selected_field_value.value === 'boolean')
+const field_is_number = computed(() => typeof selected_field_value.value === 'number')
+const field_is_secret = computed(() => is_secret_field(field_path.value.split('.').at(-1) ?? ''))
+const enum_options: Record<string, { value: string; label: string }[]> = {
+  face_mode: [
+    { value: 'per_point_two_face', label: 'Два круга для каждой точки' },
+    { value: 'face_i', label: 'Круг I' },
+    { value: 'face_ii', label: 'Круг II' },
+  ],
+  'options.face_mode': [
+    { value: 'per_point_two_face', label: 'Два круга для каждой точки' },
+    { value: 'face_i', label: 'Круг I' },
+    { value: 'face_ii', label: 'Круг II' },
+  ],
+  cycle_type: [{ value: 'leica', label: 'Тахеометр' }, { value: 'sensors', label: 'Датчики' }],
+}
+const field_enum_options = computed(() => enum_options[field_path.value] ?? [])
+const field_enum_select_options = computed(() => field_enum_options.value.map((option) => ({ value: option.value, label: option.label })))
+function choose_field(path: string): void {
+  field_path.value = path
+  update_value()
+}
+function update_value(): void {
+  if (!selected.value || !field_path.value.trim()) { patch_json.value = 'null'; return }
+  const path = field_path.value.trim()
+  const value = read_path(selected.value.value, path)
+  patch_json.value = is_secret_field(path.split('.').at(-1) ?? '')
+    ? '' : value === undefined ? 'null' : JSON.stringify(value, null, 2)
+  editor_text.value = typeof value === 'string' && !is_secret_field(path.split('.').at(-1) ?? '') ? value : ''
+  editor_number.value = typeof value === 'number' ? String(value) : ''
+  editor_boolean.value = value === true
+  editor_array.value = Array.isArray(value) ? value.map((item) => String(item)) : []
+}
+function choose_entry(): void { update_value() }
+
+async function open_create_entry(): Promise<void> {
+  const id = `${props.section === 'devices' ? (props.device_kind === 'sensor' ? 'sensor' : 'tps') : props.section === 'cycles' ? 'cycle' : props.section === 'points' ? 'point' : 'setup'}-${Date.now().toString(36)}`
+  create_id.value = id
+  create_name.value = props.section === 'devices' ? (props.device_kind === 'sensor' ? 'Новый датчик' : 'Новый тахеометр') : props.section === 'cycles' ? 'Новый цикл' : props.section === 'points' ? 'Новая точка' : 'Новое стояние'
+  create_device_kind.value = props.device_kind === 'sensor' ? 'sensor' : 'tps'
+  create_driver.value = create_device_kind.value === 'sensor' ? 'dh33' : 'leica'
+  create_connection_type.value = 'serial'
+  create_point_ids.value = []
+  create_sensor_ids.value = []
+  create_enabled.value = false
+  create_interval.value = '600'
+  if (props.section === 'cycles') {
+    const [device_data, point_data] = await Promise.all([
+      read_station_config_section(station_connection.value, 'devices'),
+      read_station_config_section(station_connection.value, 'points'),
+    ])
+    const devices = Array.isArray(device_data) ? device_data as Record<string, unknown>[] : []
+    const tps = devices.find((item) => ['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
+    const sensors = devices.filter((item) => !['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
+    const points = Array.isArray(point_data) ? point_data as Record<string, unknown>[] : []
+    const cycle_type = tps ? 'leica' : 'sensors'
+    create_devices.value = devices
+    create_points.value = points
+    create_cycle_type.value = cycle_type
+    create_device_id.value = tps ? String(tps.id ?? '') : ''
+    create_point_ids.value = tps && points[0]?.id ? [String(points[0].id)] : []
+    create_sensor_ids.value = !tps && sensors[0]?.id ? [String(sensors[0].id)] : []
+
+  } else if (props.section === 'points') {
+
+  } else {
+    create_northing.value = '0'; create_easting.value = '0'; create_height.value = '0'
+
+  }
+  creating.value = true
+  error.value = ''
+  message.value = ''
+}
+
+async function create_entry(): Promise<void> {
+  if (!can_create_entry.value || saving.value) return
+  let entry: Record<string, unknown>
+  try {
+    if (props.section === 'devices') {
+      const baud = Number(create_baud.value), address = Number(create_bus_address.value), port = Number(create_port.value)
+      if (create_device_kind.value === 'sensor' && !create_driver.value.trim()) throw new Error('Укажите драйвер датчика.')
+      if (create_connection_type.value === 'serial' && (!Number.isInteger(baud) || baud < 300)) throw new Error('Проверьте скорость последовательного порта.')
+      if (create_connection_type.value === 'tcp' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Проверьте TCP-порт.')
+      entry = { id: create_id.value.trim(), kind: create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: create_driver.value.trim(),
+        connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address }, options: {} }
+    } else if (props.section === 'cycles') {
+      const interval = Number(create_interval.value)
+      if (!Number.isInteger(interval) || interval < 1) throw new Error('Интервал цикла должен быть целым числом больше нуля.')
+      if (create_cycle_type.value === 'leica' && (!create_device_id.value || !create_point_ids.value.length))
+        throw new Error('Для цикла тахеометра выберите устройство и хотя бы одну точку.')
+      if (create_cycle_type.value === 'sensors' && !create_sensor_ids.value.length)
+        throw new Error('Для цикла датчиков выберите хотя бы один датчик.')
+      entry = { id: create_id.value.trim(), name: create_name.value.trim(), cycle_type: create_cycle_type.value,
+        enabled: create_enabled.value, interval_seconds: interval,
+        device_id: create_cycle_type.value === 'leica' ? create_device_id.value : '',
+        point_ids: create_cycle_type.value === 'leica' ? create_point_ids.value : [],
+        sensor_ids: create_cycle_type.value === 'sensors' ? create_sensor_ids.value : [],
+        face_mode: 'per_point_two_face', setup_id: '', schedule: { enabled: false } }
+    } else if (props.section === 'points') {
+      entry = { id: create_id.value.trim(), numeric_id: Math.max(0, ...entries.value.map((item) => Number(item.value.numeric_id) || 0)) + 1,
+        name: create_name.value.trim(), learn_only: true, reflector_height_m: 0, lens_shift_mm: 0 }
+    } else {
+      const northing = Number(create_northing.value), easting = Number(create_easting.value), height = Number(create_height.value)
+      if (![northing, easting, height].every(Number.isFinite)) throw new Error('Координаты должны быть числами.')
+      entry = { id: create_id.value.trim(), name: create_name.value.trim(), northing, easting, height,
+        zerodir_rad: 0, instrument_height_m: 0, save_raw_data: true, park_after_cycle: false, point_ids: [] }
+    }
+    if (!String(entry.id ?? '').trim()) throw new Error('Укажите уникальный идентификатор записи.')
+    if (!String(entry.name ?? '').trim()) throw new Error('Укажите название записи.')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Проверьте параметры новой записи.'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const result = props.section === 'devices'
+      ? await create_station_device_config(station_connection.value, entry)
+      : await create_station_config_entry(station_connection.value, props.section as 'cycles' | 'points' | 'setups', entry)
+    output_result.value = redact_secrets(result)
+    publish_station_output(`POST config/${props.section}`, output_result.value)
+    const new_id = String(entry.id)
+    creating.value = false
+    await load()
+    selected_id.value = new_id
+    message.value = 'Новая запись создана и сохранена на станции.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось создать запись.'
+  } finally { saving.value = false }
+}
+
+async function load(): Promise<void> {
+  if (!station_connected.value) return
+  loading.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    raw.value = await read_station_config_section(station_connection.value, props.section)
+    selected_id.value = entries.value[0]?.id ?? ''
+    field_path.value = ''
+    patch_json.value = 'null'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось загрузить конфигурацию.'
+  } finally { loading.value = false }
+}
+
+function make_patch(path: string, value: unknown): Record<string, unknown> {
+  const parts = path.split('.').map((part) => part.trim())
+  if (!parts.length || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
+    throw new Error('Укажите корректный путь поля, например options.initialize.')
+  }
+  const patch: Record<string, unknown> = {}
+  let target = patch
+  for (const part of parts.slice(0, -1)) {
+    target[part] = {}
+    target = target[part] as Record<string, unknown>
+  }
+  target[parts[parts.length - 1]!] = value
+  return patch
+}
+
+async function save(): Promise<void> {
+  if (!selected.value || !field_path.value.trim() || saving.value) return
+  if (!patch_json.value.trim()) {
+    error.value = 'Для секретного поля введите новое значение явно.'
+    return
+  }
+  let value: unknown
+  if (field_is_secret.value && !editor_text.value.trim()) {
+    error.value = 'Для секретного поля введите новое значение явно.'
+    return
+  }
+  if (field_is_boolean.value) value = editor_boolean.value
+  else if (field_is_number.value) {
+    value = Number(editor_number.value)
+    if (!editor_number.value.trim() || !Number.isFinite(value)) {
+      error.value = 'Введите корректное число.'
+      return
+    }
+  } else if (field_is_array.value) {
+    value = editor_array.value.map((item) => item.trim()).filter(Boolean)
+  } else if (field_enum_options.value.length) value = editor_text.value
+  else if (typeof selected_field_value.value === 'string' || selected_field_value.value === undefined) value = editor_text.value
+  else {
+    try { value = JSON.parse(patch_json.value) } catch {
+      error.value = 'Для этого сложного поля требуется корректный JSON.'
+      return
+    }
+  }
+  let patch: Record<string, unknown>
+  try { patch = make_patch(field_path.value, value) } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Некорректный путь поля.'
+    return
+  }
+  if (is_collection.value && !selected.value.id) {
+    error.value = 'У выбранной записи отсутствует идентификатор.'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const result = await patch_station_config(
+      station_connection.value, props.section, patch,
+      is_collection.value ? selected.value.id : undefined,
+    )
+    if (result !== undefined) {
+      const safe_result = redact_secrets(result)
+      output_result.value = safe_result
+      publish_station_output(`PATCH ${props.section}${selected.value.id ? `/${selected.value.id}` : ''}`, safe_result)
+    }
+    await load()
+    message.value = 'Изменение сохранено станцией.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось сохранить конфигурацию.'
+  } finally { saving.value = false }
+}
+const output_result = ref<unknown>(null)
+
+watch(() => [props.section, props.device_kind], () => { void load() })
+watch(selected, () => { if (field_path.value) update_value() })
+onMounted(load)
+</script>
+
+<template>
+  <section>
+    <PageHeader :title="title">
+      <template #actions>
+        <button class="btn" :disabled="loading || !station_connected" @click="load">{{ loading ? 'Загрузка…' : 'Обновить' }}</button>
+      </template>
+    </PageHeader>
+    <p v-if="!station_connected" class="notice">Подключитесь к станции во вкладке «Узел».</p>
+    <template v-else>
+      <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
+      <p v-else-if="message" class="notice">{{ message }}</p>
+      <p v-if="loading" class="muted">Загрузка конфигурации…</p>
+      <div v-if="!loading" class="config-layout">
+        <section class="panel config-list">
+          <div class="config-section-heading">
+            <h2>Поля конфигурации <span class="muted">({{ config_rows.length }})</span></h2>
+            <button v-if="can_create_entry" class="btn btn-primary" type="button" @click="open_create_entry">＋ {{ section === 'devices' ? (device_kind === 'sensor' ? 'Добавить датчик вручную' : 'Добавить тахеометр вручную') : 'Добавить запись' }}</button>
+          </div>
+          <p v-if="!entries.length" class="muted">Записей пока нет. Создайте первую запись кнопкой выше.</p>
+          <label v-if="is_collection && entries.length">
+            <span class="field-label">Запись</span>
+            <CompactSelect v-model="selected_id" :options="entry_select_options" placeholder="Выберите запись"
+              aria-label="Запись конфигурации" @update:model-value="choose_entry" />
+          </label>
+          <div v-if="selected" class="config-table-wrap">
+            <table class="config-table">
+              <thead><tr><th>Поле</th><th>Тип</th><th>Значение</th></tr></thead>
+              <tbody>
+                <tr v-for="row in config_rows" :key="row.path">
+                  <td><span class="field-path">{{ row.path }}</span><small>{{ field_labels.get(row.path) ?? 'Дополнительное поле' }}</small></td>
+                  <td><span class="type-chip">{{ row.type }}</span></td>
+                  <td class="value-cell">{{ row.value }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section v-if="selected" class="panel form config-editor">
+          <h2>Изменить поле</h2>
+          <label>
+            <span class="field-label">Поле для изменения</span>
+            <CompactSelect v-model="field_path" :options="field_options.map((field) => ({ value: field.path, label: `${field.label} · ${field.path}` }))"
+              placeholder="Выберите поле" aria-label="Поле конфигурации" @update:model-value="choose_field" />
+          </label>
+          <label v-if="field_is_boolean">
+            <span class="field-label">Новое значение</span>
+            <span class="boolean-editor"><input v-model="editor_boolean" type="checkbox" /> {{ editor_boolean ? 'Включено' : 'Выключено' }}</span>
+          </label>
+          <label v-else-if="field_is_number">
+            <span class="field-label">Новое значение</span>
+            <input v-model="editor_number" type="number" step="any" />
+          </label>
+          <div v-else-if="field_is_array" class="array-editor">
+            <span class="field-label">Элементы списка</span>
+            <div v-for="(_item, index) in editor_array" :key="index" class="array-item">
+              <input v-model="editor_array[index]" :aria-label="`Элемент ${index + 1}`" />
+              <button class="btn" type="button" @click="editor_array.splice(index, 1)">Удалить</button>
+            </div>
+            <button class="btn" type="button" @click="editor_array.push('')">Добавить элемент</button>
+          </div>
+          <label v-else-if="field_enum_options.length">
+            <span class="field-label">Вариант</span>
+            <CompactSelect v-model="editor_text" :options="field_enum_select_options" placeholder="Выберите вариант"
+              aria-label="Новое значение" />
+          </label>
+          <label v-else-if="typeof selected_field_value === 'string' || selected_field_value === undefined">
+            <span class="field-label">Новое значение</span>
+            <input v-model="editor_text" :type="field_is_secret ? 'password' : 'text'" autocomplete="new-password" />
+          </label>
+          <label v-else>
+            <span class="field-label">Сложная структура (JSON)</span>
+            <textarea v-model="patch_json" rows="7" spellcheck="false"></textarea>
+            <div v-if="selected_field_value !== undefined" class="json-preview">
+              <span class="field-label">Текущее значение — структура JSON</span>
+              <JsonTreeViewer :value="redact_secrets(selected_field_value)" />
+            </div>
+          </label>
+          <button class="btn btn-primary" :disabled="saving || loading || !field_path.trim() || !selected" @click="save">{{ saving ? 'Сохранение…' : 'Сохранить PATCH' }}</button>
+        </section>
+        <section v-if="creating" class="panel form config-create">
+          <div class="config-section-heading"><h2>Новая запись</h2><button class="btn" type="button" @click="creating = false">Отмена</button></div>
+          <p class="muted">Создаётся новая запись целиком. Проверьте идентификатор, обязательные связи и параметры перед сохранением.</p>
+          <label><span class="field-label">Идентификатор</span><input v-model="create_id" autocomplete="off" /></label>
+          <label><span class="field-label">Название</span><input v-model="create_name" autocomplete="off" /></label>
+          <template v-if="section === 'devices'">
+            <label><span class="field-label">Тип прибора</span><CompactSelect v-model="create_device_kind" :options="[{value:'tps',label:'Тахеометр'},{value:'sensor',label:'Датчик'}]" /></label>
+            <label v-if="create_device_kind === 'sensor'"><span class="field-label">Драйвер</span><input v-model="create_driver" placeholder="Например, dh33" /></label>
+            <label><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
+            <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
+            <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
+            <p class="muted">Новая запись сохраняется выключенной. После проверки параметров включите прибор.</p>
+          </template>
+          <template v-else-if="section === 'cycles'">
+            <label><span class="field-label">Тип цикла</span><select v-model="create_cycle_type"><option value="leica">Тахеометр</option><option value="sensors">Датчики</option></select></label>
+            <label><span class="field-label">Интервал, секунд</span><input v-model="create_interval" type="number" min="1" step="1" /></label>
+            <label v-if="create_cycle_type === 'leica'"><span class="field-label">Тахеометр</span><CompactSelect v-model="create_device_id" :options="create_devices.filter(d => ['tps','leica','total_station'].includes(String(d.kind ?? '').toLowerCase())).map(d => ({ value: String(d.id ?? ''), label: String(d.name ?? d.id ?? '') }))" placeholder="Выберите тахеометр" /></label>
+            <label v-if="create_cycle_type === 'sensors'"><span class="field-label">Датчики (ID через запятую)</span><input :value="create_sensor_ids.join(', ')" @input="create_sensor_ids = ($event.target as HTMLInputElement).value.split(',').map(v => v.trim()).filter(Boolean)" placeholder="sensor-01, sensor-02" /></label>
+            <div v-if="create_cycle_type === 'leica'" class="create-check-list"><span class="field-label">Точки цикла</span><label v-for="point in create_points" :key="String(point.id)" class="create-check"><input v-model="create_point_ids" type="checkbox" :value="String(point.id)" /> {{ point.name ?? point.id }}</label><p v-if="!create_points.length" class="muted">Сначала добавьте хотя бы одну контрольную точку.</p></div>
+            <label class="boolean-editor"><input v-model="create_enabled" type="checkbox" /> Включить цикл сразу после создания</label>
+          </template>
+          <template v-else-if="section === 'setups'">
+            <label><span class="field-label">Северная координата</span><input v-model="create_northing" type="number" step="any" /></label>
+            <label><span class="field-label">Восточная координата</span><input v-model="create_easting" type="number" step="any" /></label>
+            <label><span class="field-label">Высота</span><input v-model="create_height" type="number" step="any" /></label>
+          </template>
+          <p v-else class="muted">Будет создана новая точка для последующего обучения. Координаты можно задать позднее.</p>
+          <button class="btn btn-primary" :disabled="saving || loading" @click="create_entry">{{ saving ? 'Создание…' : 'Создать запись' }}</button>
+        </section>
+      </div>
+      <StationResultPanel v-if="output_result !== null" title="Ответ станции" :result="output_result" />
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.config-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(280px,.9fr); gap:14px; align-items:start; }
+.config-list h2, .config-editor h2, .config-create h2 { margin-bottom:12px; }
+.config-section-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
+.config-section-heading h2 { margin:0; }
+.config-table-wrap { max-height:560px; overflow:auto; margin-top:12px; border:1px solid var(--border); border-radius:var(--radius); }
+.config-table { width:100%; border-collapse:collapse; font-size:13px; }
+.config-table th { position:sticky; top:0; z-index:1; padding:10px; text-align:left; background:#dce9f2; color:#20394f; border-bottom:2px solid #b7cbdc; font-weight:750; letter-spacing:.025em; }
+.config-table td { padding:9px 10px; border-top:1px solid var(--border); vertical-align:top; }
+.config-table td:first-child { min-width:150px; }
+.field-path { display:block; font:12px/1.45 var(--font-mono,monospace); overflow-wrap:anywhere; }
+.config-table small { display:block; margin-top:3px; color:var(--text-secondary); }
+.type-chip { display:inline-block; padding:2px 6px; border-radius:5px; background:var(--surface-subtle); color:var(--text-secondary); font:11px var(--font-mono,monospace); }
+.value-cell { min-width:100px; max-width:260px; overflow-wrap:anywhere; white-space:pre-wrap; font:12px/1.5 var(--font-mono,monospace); }
+.config-editor, .config-create { display:grid; gap:12px; }
+.create-check-list { display:grid; gap:7px; }
+.create-check { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; }
+.config-editor textarea { width:100%; font:12px/1.5 var(--font-mono,monospace); }
+.boolean-editor { display:flex; align-items:center; gap:10px; min-height:42px; }
+.array-editor { display:grid; gap:8px; }
+.array-item { display:flex; gap:8px; }
+.array-item input { min-width:0; flex:1; }
+.config-editor select { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+@media(max-width:800px) { .config-layout { grid-template-columns:minmax(0,1fr); } }
+</style>
