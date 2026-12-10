@@ -20,6 +20,7 @@ import {
   read_station_points,
   read_station_setups,
   read_station_status,
+  read_station_sensor_drivers,
   run_station_cycle,
   save_station_connection,
   station_request,
@@ -81,6 +82,24 @@ describe('station API client', () => {
       headers: expect.objectContaining({ Authorization: 'Bearer station-token' }),
       }),
     )
+  })
+
+  it('loads the sensor driver catalog from Field_Node with Bearer authorization', async () => {
+    const drivers = [{
+      key: 'inclinometer/nivel210', name: 'Leica Nivel210', sensor_type: 'inclinometer',
+      description: 'Dual-axis inclinometer', observations: ['getXYTemperature'],
+      readings: { getXYTemperature: { x: 'mrad', y: 'mrad' } },
+      link_modes: ['rs232'], serial_baud: 9600, bus_address: null,
+      default_observation: 'getXYTemperature',
+    }]
+    const fetch_mock = vi.fn().mockResolvedValue(respond(drivers))
+    vi.stubGlobal('fetch', fetch_mock)
+
+    await expect(read_station_sensor_drivers(SAME_ORIGIN_CONNECTION)).resolves.toEqual(drivers)
+    expect(fetch_mock.mock.calls[0]![0]).toBe(
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/sensors/drivers`,
+    )
+    expect(fetch_mock.mock.calls[0]![1].headers.Authorization).toBe('Bearer station-token')
   })
 
   it('sends Bearer credentials when resolving station identity', async () => {

@@ -438,7 +438,7 @@ const config_field_help = computed(() => {
 
 function format_bytes(value: unknown): string {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
-  const units = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ']
+  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ']
   let size = value
   let unit_index = 0
   while (size >= 1024 && unit_index < units.length - 1) {
@@ -446,6 +446,35 @@ function format_bytes(value: unknown): string {
     unit_index += 1
   }
   return `${size.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ${units[unit_index]}`
+}
+
+function format_uptime(value: unknown): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
+  const total_seconds = Math.floor(value)
+  const days = Math.floor(total_seconds / 86400)
+  const hours = Math.floor((total_seconds % 86400) / 3600)
+  const minutes = Math.floor((total_seconds % 3600) / 60)
+  const seconds = total_seconds % 60
+  const pad = (part: number) => String(part).padStart(2, '0')
+  return `${pad(days)}:${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
+}
+
+function format_percent(part: unknown, total: unknown): string {
+  if (typeof part !== 'number' || typeof total !== 'number' ||
+      !Number.isFinite(part) || !Number.isFinite(total) || total <= 0 || part < 0) return '—'
+  return `${Math.min(100, (part / total) * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%`
+}
+
+function format_system_timestamp(value: unknown): string {
+  if (typeof value !== 'string') return '—'
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('ru-RU')
+}
+
+function format_load_average(value: unknown): string {
+  if (!Array.isArray(value) || value.length < 3 ||
+      value.slice(0, 3).some((item) => typeof item !== 'number' || !Number.isFinite(item))) return '—'
+  return value.slice(0, 3).map((item) => (item as number).toLocaleString('ru-RU', { maximumFractionDigits: 2 })).join(' / ')
 }
 
 function device_label(device_id: string | undefined): string {
@@ -539,15 +568,6 @@ function unwrap_result(response: unknown): unknown {
     return (response as Record<string, unknown>).result
   }
   return response
-}
-
-function format_uptime(value: unknown): string {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
-  const total_minutes = Math.floor(value / 60)
-  const days = Math.floor(total_minutes / (60 * 24))
-  const hours = Math.floor((total_minutes % (60 * 24)) / 60)
-  const minutes = total_minutes % 60
-  return days ? `${days} д ${hours} ч` : `${hours} ч ${minutes} мин`
 }
 
 function record_date(record: StationRecord): string {
@@ -1144,15 +1164,54 @@ onMounted(() => {
         </p>
       </section>
 
-      <section class="panel">
-        <h2>Система и накопитель</h2>
-        <dl class="system-list">
-          <div><dt>ОС</dt><dd>{{ system_os?.name || '—' }}</dd></div>
-          <div><dt>Архитектура</dt><dd>{{ system_os?.architecture || '—' }}</dd></div>
-          <div><dt>Время работы</dt><dd>{{ format_uptime(system_runtime?.uptime_seconds) }}</dd></div>
-          <div><dt>Память</dt><dd>{{ format_bytes(system_memory?.available_bytes) }} свободно</dd></div>
-          <div><dt>DATA</dt><dd>{{ format_bytes(system_filesystem?.free_bytes) }} свободно</dd></div>
-        </dl>
+      <section class="panel system-panel">
+        <div class="system-panel-heading">
+          <div>
+            <h2>Информация о системе</h2>
+            <p class="muted">Сведения об операционной системе и ресурсах станции</p>
+          </div>
+          <span class="system-collected">Обновлено: {{ format_system_timestamp(system?.collected_at) }}</span>
+        </div>
+
+        <section class="system-group">
+          <h3>Операционная система</h3>
+          <dl class="system-list">
+            <div><dt>Система</dt><dd>{{ system_os?.name || '—' }}</dd></div>
+            <div><dt>Версия ядра</dt><dd>{{ system_os?.kernel_release || '—' }}</dd></div>
+            <div><dt>Архитектура</dt><dd>{{ system_os?.architecture || '—' }}</dd></div>
+            <div><dt>Имя узла</dt><dd>{{ system_os?.hostname || '—' }}</dd></div>
+            <div><dt>Версия Python</dt><dd>{{ system_runtime?.python_version || '—' }}</dd></div>
+            <div><dt>PID процесса</dt><dd>{{ system_runtime?.pid ?? '—' }}</dd></div>
+          </dl>
+        </section>
+
+        <section class="system-group">
+          <h3>Время и процессор</h3>
+          <dl class="system-list">
+            <div><dt>Время работы (дд:чч:мм:сс)</dt><dd class="system-value-mono">{{ format_uptime(system_runtime?.uptime_seconds) }}</dd></div>
+            <div><dt>Количество CPU</dt><dd>{{ system_runtime?.cpu_count ?? '—' }}</dd></div>
+            <div><dt>Средняя нагрузка (1 / 5 / 15 мин)</dt><dd>{{ format_load_average(system_runtime?.load_average_1_5_15) }}</dd></div>
+          </dl>
+        </section>
+
+        <section class="system-group">
+          <h3>Оперативная память</h3>
+          <dl class="system-list">
+            <div><dt>Всего</dt><dd>{{ format_bytes(system_memory?.total_bytes) }}</dd></div>
+            <div><dt>Используется</dt><dd>{{ format_bytes(system_memory?.used_bytes) }} <span class="system-inline-muted">({{ format_percent(system_memory?.used_bytes, system_memory?.total_bytes) }})</span></dd></div>
+            <div><dt>Свободно / доступно</dt><dd>{{ format_bytes(system_memory?.available_bytes) }} <span class="system-inline-muted">({{ format_percent(system_memory?.available_bytes, system_memory?.total_bytes) }})</span></dd></div>
+          </dl>
+        </section>
+
+        <section class="system-group">
+          <h3>Хранилище данных</h3>
+          <dl class="system-list">
+            <div><dt>Каталог</dt><dd>{{ system_filesystem?.path || '—' }}</dd></div>
+            <div><dt>Объём</dt><dd>{{ format_bytes(system_filesystem?.total_bytes) }}</dd></div>
+            <div><dt>Занято</dt><dd>{{ format_bytes(system_filesystem?.used_bytes) }} <span class="system-inline-muted">({{ format_percent(system_filesystem?.used_bytes, system_filesystem?.total_bytes) }})</span></dd></div>
+            <div><dt>Свободно</dt><dd>{{ format_bytes(system_filesystem?.free_bytes) }} <span class="system-inline-muted">({{ format_percent(system_filesystem?.free_bytes, system_filesystem?.total_bytes) }})</span></dd></div>
+          </dl>
+        </section>
       </section>
 
       <section class="panel">
@@ -1568,7 +1627,17 @@ onMounted(() => {
 .station-summary p { margin: 4px 0 0; }
 .status-online, .state-ok { color: var(--success-text); }
 .state-error { color: var(--danger-text); }
-.manager-list, .system-list, .record-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 18px; }
+ .manager-list, .system-list, .record-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 10px 18px; }
+.system-panel { min-width: 0; }
+.system-panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.system-panel-heading h2 { margin: 0; }
+.system-panel-heading p { margin: 4px 0 0; }
+.system-collected, .system-inline-muted { color: var(--text-secondary); font-size: 12px; }
+.system-group { min-width: 0; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.system-group h3 { margin: 0 0 10px; font-size: 13px; }
+.system-list > div { min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-alt); }
+.system-list dd { overflow-wrap: anywhere; }
+.system-value-mono { font-variant-numeric: tabular-nums; font-weight: 650; letter-spacing: .04em; }
 dl { margin: 12px 0 0; }
 dt { color: var(--text-secondary); font-size: 12px; }
 dd { margin: 2px 0 0; overflow-wrap: anywhere; }

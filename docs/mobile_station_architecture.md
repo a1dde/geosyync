@@ -174,3 +174,7 @@ The mobile station view provides authenticated actions to delete all measurement
 - The Node tab reloads station status and system information when mounted while an authenticated in-memory session remains active.
 - Shared API response output is cleared after route navigation; configuration views also clear their local response panel when the route changes.
 - The configuration editor constrains grid children and all form controls to the available card width; long select labels are ellipsized in the trigger and remain readable in the dropdown.
+
+### Sensor driver catalog
+
+When a Field_Node session is active, the sensor editor reads `GET /api/v1/sensors/drivers` from that station. The list is built from the station's `sensors/` JSON descriptors and requires the active Bearer token. The editor does not select the first driver automatically; a user must explicitly choose a driver. In standalone control-desk mode, the existing project API remains the source of its driver catalog.

@@ -15,6 +15,8 @@ import TpsCreateEditor from '@/components/tps_create_editor.vue'
 import { use_resource } from '@/composables/use_resource'
 import { use_session_selection } from '@/composables/use_session_selection'
 import { use_instrument_action } from '@/composables/use_instrument_action'
+import { station_connected, station_connection } from '@/api/station_session'
+import { read_station_sensor_drivers } from '@/api/station_client'
 import { format_channel_label, format_connection_label, format_instrument_field_label } from '@/domain/operator_text'
 
 const props = withDefaults(defineProps<{ kind?: 'tps' | 'sensor' }>(), { kind: 'tps' })
@@ -158,7 +160,14 @@ const sensors = use_resource(
   () => api.sensors({ limit: 200, order_by: 'name' }),
   [] as Sensor[],
 )
-const sensor_drivers = use_resource(() => api.sensor_drivers(), [] as SensorDriver[])
+const sensor_drivers = use_resource(async () => {
+  // When a Field_Node session is active, use its live descriptor catalog.
+  // The database API remains a fallback for the standalone control-desk mode.
+  if (station_connected.value && station_connection.value.token.trim()) {
+    return await read_station_sensor_drivers(station_connection.value) as SensorDriver[]
+  }
+  return api.sensor_drivers()
+}, [] as SensorDriver[])
 const tps_stations = use_resource(() => api.tps_stations(), [] as TpsStation[])
 // Active / default state kept by the Qt-free sensor catalogue (/api/core).
 const catalogue = use_resource(() => api.core_sensors(), { tps: [], stream: [] } as CoreSensors)

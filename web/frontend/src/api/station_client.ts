@@ -126,6 +126,19 @@ export type StationRecentData = {
   records: StationRecord[]
 }
 
+export type StationSensorDriver = {
+  key: string
+  name: string
+  sensor_type: string
+  description: string
+  observations: string[]
+  readings: Record<string, Record<string, string>>
+  link_modes: string[]
+  serial_baud: number | null
+  bus_address: number | null
+  default_observation: string | null
+}
+
 type StationBridgeResponse = {
   status: number
   body: string
@@ -325,6 +338,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
     return [
       `${STATION_API_PREFIX}/discovery`, `${STATION_API_PREFIX}/status`,
       `${STATION_API_PREFIX}/system`, `${STATION_API_PREFIX}/devices/discovered`,
+      `${STATION_API_PREFIX}/sensors/drivers`,
     ].includes(path) || config_section.test(path) || recent_data.test(path)
   }
   const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
@@ -523,6 +537,10 @@ export async function station_request<T>(
     throw new Error('Не удалось связаться со станцией. Проверьте адрес и локальную сеть.')
   }
   return _read_response<T>(response.status, await response.text(), connection.token.trim())
+}
+
+export function read_station_sensor_drivers(connection: StationConnection): Promise<StationSensorDriver[]> {
+  return station_request<StationSensorDriver[]>(connection, `${STATION_API_PREFIX}/sensors/drivers`)
 }
 
 export function discover_station(connection: StationConnection): Promise<StationDiscovery> {

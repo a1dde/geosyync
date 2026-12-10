@@ -69,10 +69,11 @@ function setup_connected_station(): void {
     },
   })
   mocks.read_station_system.mockResolvedValue({
-    os: { name: 'Linux', architecture: 'aarch64' },
-    runtime: { uptime_seconds: 90000 },
-    memory: { available_bytes: 1048576 },
-    filesystem: { free_bytes: 2097152 },
+    collected_at: '2026-12-10T10:00:00Z',
+    os: { name: 'Linux', kernel_release: '6.12.0', architecture: 'aarch64', hostname: 'geosync-node' },
+    runtime: { python_version: '3.12.1', pid: 1234, cpu_count: 4, uptime_seconds: 90061, load_average_1_5_15: [0.25, 0.5, 0.75] },
+    memory: { total_bytes: 4 * 1024 ** 3, used_bytes: 3 * 1024 ** 3, available_bytes: 1024 ** 3 },
+    filesystem: { path: '/var/lib/geosync/data', total_bytes: 16 * 1024 ** 3, used_bytes: 12 * 1024 ** 3, free_bytes: 4 * 1024 ** 3 },
   })
   mocks.read_station_cycles.mockResolvedValue([CYCLE, SENSOR_CYCLE])
   mocks.read_station_devices.mockResolvedValue([
@@ -133,6 +134,13 @@ describe('station screen', () => {
     expect(wrapper.text()).toContain('Узел')
     expect(wrapper.text()).not.toContain('Field_Node')
     expect(wrapper.text()).toContain('Полевой пост')
+    expect(wrapper.text()).toContain('Информация о системе')
+    expect(wrapper.text()).toContain('01:01:01:01')
+    expect(wrapper.text()).toContain('4 ГБ')
+    expect(wrapper.text()).toContain('3 ГБ')
+    expect(wrapper.text()).toContain('25%')
+    expect(wrapper.text()).toContain('geosync-node')
+    expect(wrapper.text()).toContain('Средняя нагрузка (1 / 5 / 15 мин)')
     expect(wrapper.text()).toContain('Ожидают синхронизации: 4')
     expect(wrapper.text()).toContain('Leica / TPS')
     expect(wrapper.text()).toContain('Тахеометр')
