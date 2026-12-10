@@ -4,7 +4,7 @@ export type StationCommandAction =
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
   | 'get_config_section' | 'get_device_config' | 'recent_data'
   | 'patch_config' | 'update_config_section' | 'update_device_config'
-  | 'delete_measurements'
+  | 'delete_measurements' | 'clear_logs'
 
 export type StationConnection = {
   base_url: string
@@ -194,15 +194,30 @@ export function load_station_connection(): StationConnection {
     throw new Error('Сохранённые параметры станции имеют неверный формат.')
   }
   const connection = parsed_connection as Partial<StationConnection>
-  return {
+  const endpoint: StationConnection = {
     base_url: typeof connection.base_url === 'string' ? connection.base_url : '',
     api_base_url: typeof connection.api_base_url === 'string' ? connection.api_base_url : undefined,
-    token: typeof connection.token === 'string' ? connection.token : '',
+    token: '',
   }
+  // Migrate legacy session entries that may contain a credential from older
+  // builds. The migration deliberately overwrites the value without token.
+  try { save_station_connection(endpoint) } catch { /* storage is optional */ }
+  return endpoint
 }
 
 export function save_station_connection(connection: StationConnection): void {
-  sessionStorage.setItem(STATION_SESSION_KEY, JSON.stringify(connection))
+  // A station address is a convenience; a Bearer token is a credential and
+  // must be supplied again for every new connection. Never persist it.
+  sessionStorage.setItem(STATION_SESSION_KEY, JSON.stringify({
+    base_url: connection.base_url,
+    api_base_url: connection.api_base_url,
+  }))
+}
+
+function _require_bearer_token(connection: StationConnection): void {
+  if (typeof connection.token !== 'string' || !connection.token.trim()) {
+    throw new Error('Для подключения к станции введите Bearer-токен.');
+  }
 }
 
 export function clear_station_connection(): void {
@@ -336,7 +351,7 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   if (typeof body.action !== 'string') return false
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
-  if (body.action === 'delete_measurements') return Object.keys(body.payload).length === 0
+  if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
   if (body.action === 'patch_config') {
     const section = body.payload.section
     const item_id = body.payload.item_id
@@ -361,6 +376,7 @@ function _request_via_bridge(
   path: string,
   body?: unknown,
 ): Promise<StationBridgeResponse> {
+  if (!token.trim()) return Promise.reject(new Error('Для подключения к станции введите Bearer-токен.'))
   const bridge = window.GeosyncStationBridge
   if (!bridge) return Promise.reject(new Error('Android-сетевой мост недоступен.'))
 
@@ -383,7 +399,7 @@ function _request_via_bridge(
       bridge.request(
         request_id,
         base_url,
-        token,
+        token.trim(),
         method,
         path,
         body === undefined ? '' : JSON.stringify(body),
@@ -425,9 +441,10 @@ function _discover_via_bridge(): Promise<StationBridgeResponse> {
   })
 }
 
-async function _read_response<T>(status: number, response_body: string): Promise<T> {
+async function _read_response<T>(status: number, response_body: string, secret = ''): Promise<T> {
   if (status === 0) {
-    throw new StationApiError(0, response_body || 'Не удалось связаться со станцией.')
+    const safe_body = secret ? response_body.split(secret).join('[REDACTED]') : response_body
+    throw new StationApiError(0, safe_body || 'Не удалось связаться со станцией.')
   }
   let payload: unknown
   try {
@@ -440,7 +457,8 @@ async function _read_response<T>(status: number, response_body: string): Promise
       && 'detail' in payload && typeof payload.detail === 'string'
       ? payload.detail
       : `Ошибка API станции: HTTP ${status || 'нет соединения'}.`
-    throw new StationApiError(status, detail)
+    const safe_detail = secret ? detail.split(secret).join('[REDACTED]') : detail
+    throw new StationApiError(status, safe_detail)
   }
   return payload as T
 }
@@ -450,6 +468,7 @@ export async function station_request<T>(
   path: string,
   options: { method?: 'GET' | 'POST' | 'PATCH'; body?: unknown } = {},
 ): Promise<T> {
+  _require_bearer_token(connection)
   const root_url = _normalize_base_url(connection.base_url)
   const api_base_url = connection.api_base_url
     ? _validate_api_base_url(connection.api_base_url, root_url)
@@ -463,12 +482,12 @@ export async function station_request<T>(
   if (window.GeosyncStationBridge) {
     const response = await _request_via_bridge(
       api_base_url,
-      connection.token,
+      connection.token.trim(),
       method,
       api_path,
       options.body,
     )
-    return _read_response<T>(response.status, response.body)
+    return _read_response<T>(response.status, response.body, connection.token.trim())
   }
 
   const dev_station_target = import.meta.env.DEV && import.meta.env.VITE_DEV_STATION_TARGET
@@ -484,9 +503,9 @@ export async function station_request<T>(
   // The Vite proxy removes only `/station-api`. Keep the complete Field_Node
   // route after it so `/station-api/api/v1/status` becomes `/api/v1/status`.
   const request_url = use_dev_proxy ? `/station-api${path}` : `${api_base_url}${api_path}`
-  const headers: Record<string, string> = { Accept: 'application/json' }
-  if (connection.token && !api_path.endsWith('/discovery')) {
-    headers.Authorization = `Bearer ${connection.token}`
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    Authorization: `Bearer ${connection.token.trim()}`,
   }
   if (options.body !== undefined) headers['Content-Type'] = 'application/json'
 
@@ -498,9 +517,12 @@ export async function station_request<T>(
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     })
   } catch {
+    // A temporary network failure does not end the user's station session.
+    // Keep the authenticated connection in memory so navigation and retrying
+    // do not force the user back to device selection.
     throw new Error('Не удалось связаться со станцией. Проверьте адрес и локальную сеть.')
   }
-  return _read_response<T>(response.status, await response.text())
+  return _read_response<T>(response.status, await response.text(), connection.token.trim())
 }
 
 export function discover_station(connection: StationConnection): Promise<StationDiscovery> {
@@ -784,6 +806,7 @@ export async function delete_station_measurements(connection: StationConnection)
 }
 
 export async function download_station_export(connection: StationConnection): Promise<string> {
+  _require_bearer_token(connection)
   const root_url = _normalize_base_url(connection.base_url)
   const api_base_url = connection.api_base_url
     ? _validate_api_base_url(connection.api_base_url, root_url)
@@ -804,9 +827,11 @@ export async function download_station_export(connection: StationConnection): Pr
         reject(new Error('Истекло время ожидания экспорта станции.'))
       }, 660_000)
       pending_requests.set(request_id, { resolve, reject, timeout_id })
-      bridge.download(request_id, api_base_url, connection.token, '/data/export')
+      bridge.download(request_id, api_base_url, connection.token.trim(), '/data/export')
     })
-    const download_result = await _read_response<{ message?: string; download_id?: number }>(response.status, response.body)
+    const download_result = await _read_response<{ message?: string; download_id?: number }>(
+      response.status, response.body, connection.token.trim(),
+    )
     if (!Number.isSafeInteger(download_result.download_id) || !download_result.download_id) {
       throw new Error('Android не вернул идентификатор загрузки архива.')
     }
@@ -853,9 +878,12 @@ export async function download_station_export(connection: StationConnection): Pr
     ? `/station-api${STATION_API_PREFIX}/data/export`
     : `${api_base_url}/data/export`
   const response = await fetch(export_url, {
-    headers: { Authorization: `Bearer ${connection.token}`, Accept: 'application/zip' },
+    headers: { Authorization: `Bearer ${connection.token.trim()}`, Accept: 'application/zip' },
   })
-  if (!response.ok) throw new StationApiError(response.status, await response.text())
+  if (!response.ok) {
+    const detail = await response.text()
+    throw new StationApiError(response.status, detail.split(connection.token.trim()).join('[REDACTED]'))
+  }
   const blob = await response.blob()
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')

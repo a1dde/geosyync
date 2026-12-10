@@ -58,10 +58,11 @@ afterEach(() => {
 })
 
 describe('station API client', () => {
-  it('stores the station address and token only in session storage', () => {
+  it('stores only the station address and never persists the Bearer token', () => {
     save_station_connection(CONNECTION)
 
-    expect(load_station_connection()).toEqual(CONNECTION)
+    expect(load_station_connection()).toEqual({ base_url: CONNECTION.base_url, api_base_url: undefined, token: '' })
+    expect(sessionStorage.getItem('geosync.station_connection')).not.toContain(CONNECTION.token)
     expect(localStorage.length).toBe(0)
     clear_station_connection()
     expect(load_station_connection()).toEqual({ base_url: '', token: '' })
@@ -82,7 +83,7 @@ describe('station API client', () => {
     )
   })
 
-  it('does not send credentials to the public discovery endpoint', async () => {
+  it('sends Bearer credentials when resolving station identity', async () => {
     const fetch_mock = vi.fn().mockResolvedValue(respond({
       station_id: 'station-1',
       api_base_url: `${SAME_ORIGIN_CONNECTION.base_url}/api/v1`,
@@ -91,7 +92,9 @@ describe('station API client', () => {
 
     await discover_station(SAME_ORIGIN_CONNECTION)
 
-    expect(fetch_mock.mock.calls[0]![1].headers).toEqual({ Accept: 'application/json' })
+    expect(fetch_mock.mock.calls[0]![1].headers).toEqual({
+      Accept: 'application/json', Authorization: 'Bearer station-token',
+    })
     expect(fetch_mock.mock.calls[0]![0]).toBe(
       `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/discovery`,
     )
@@ -434,7 +437,9 @@ describe('station API client', () => {
     await read_station_status({ ...CONNECTION, api_base_url: discovered.api_base_url })
 
     expect(fetch_mock.mock.calls[0]![0]).toBe('/station-api/api/v1/discovery')
-    expect(fetch_mock.mock.calls[0]![1].headers).toEqual({ Accept: 'application/json' })
+    expect(fetch_mock.mock.calls[0]![1].headers).toEqual({
+      Accept: 'application/json', Authorization: 'Bearer station-token',
+    })
     expect(fetch_mock.mock.calls[1]![0]).toBe('/station-api/api/v1/status')
     expect(fetch_mock.mock.calls[1]![1].headers).toMatchObject({
       Authorization: 'Bearer station-token',

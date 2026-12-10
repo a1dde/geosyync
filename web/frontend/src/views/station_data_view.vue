@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import PageHeader from '@/components/page_header.vue'
 import JsonTreeViewer from '@/components/json_tree_viewer.vue'
+import StationMaintenancePanel from '@/components/station_maintenance_panel.vue'
 import { download_station_export, read_station_recent_data, type StationRecord } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 
@@ -80,6 +81,7 @@ onMounted(() => { void load() })
         </div>
         <p v-else-if="!loading" class="muted">Записей нет или они ещё не загружены.</p>
       </section>
+      <StationMaintenancePanel />
       <section class="panel export-panel">
         <div><h2>Архив данных</h2><p class="muted">Полный ZIP-экспорт данных и служебной информации станции.</p></div>
         <button class="btn btn-primary" :disabled="downloading" @click="export_data">{{ downloading ? 'Подготовка скачивания…' : 'Скачать ZIP-архив' }}</button>

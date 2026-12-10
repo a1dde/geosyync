@@ -2,9 +2,7 @@ import { ref, shallowRef } from 'vue'
 
 import {
   clear_station_connection,
-  discover_station,
   load_station_connection,
-  read_station_status,
   save_station_connection,
   type StationConnection,
 } from '@/api/station_client'
@@ -30,8 +28,13 @@ export function activate_station_session(connection: StationConnection, name = '
 }
 
 export function deactivate_station_session(): void {
-  clear_station_connection()
-  station_connection.value = { base_url: '', token: '' }
+  const endpoint = station_connection.value
+  if (endpoint.base_url) {
+    try { save_station_connection({ ...endpoint, token: '' }) } catch { clear_station_connection() }
+  } else {
+    clear_station_connection()
+  }
+  station_connection.value = { ...endpoint, token: '' }
   station_connected.value = false
   station_name.value = ''
   station_session_error.value = ''
@@ -39,26 +42,27 @@ export function deactivate_station_session(): void {
 }
 
 export async function restore_station_session(): Promise<boolean> {
-  if (station_connected.value) return true
+  // Route components may call this again when they are mounted. An already
+  // authenticated in-memory session belongs to the application, not a route,
+  // and must survive navigation without re-reading storage.
+  if (station_connected.value && station_connection.value.token.trim()) return true
+
+  // Restoring an endpoint must never restore an authenticated session.
+  // Keep the address available for convenience, but require a fresh token.
   if (restore_promise) return restore_promise
-  restore_promise = (async () => {
-    station_session_loading.value = true
+  restore_promise = Promise.resolve(false).finally(() => {
     try {
       const saved = load_station_connection()
-      if (!saved.base_url || !saved.token) return false
-      const discovery = await discover_station(saved)
-      const connection = { ...saved, api_base_url: discovery.api_base_url }
-      await read_station_status(connection)
-      activate_station_session(connection, discovery.station_name ?? discovery.station_id ?? '')
-      return true
-    } catch (error) {
-      station_connected.value = false
-      station_session_error.value = error instanceof Error ? error.message : 'Не удалось восстановить соединение.'
-      return false
-    } finally {
-      station_session_loading.value = false
-      restore_promise = null
+      station_connection.value = { ...saved, token: '' }
+    } catch {
+      station_connection.value = { base_url: '', token: '' }
+      station_session_error.value = 'Не удалось прочитать сохранённый адрес станции.'
     }
-  })()
+    station_connected.value = false
+    station_name.value = ''
+    station_session_loading.value = false
+    restore_promise = null
+  })
   return restore_promise
 }
+

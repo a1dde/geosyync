@@ -87,8 +87,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.compact-select { position:relative; width:100%; min-width:0; }
-.compact-select-trigger { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; min-width:0; min-height:44px; padding:9px 12px; border:1px solid #d7e0e9; border-radius:10px; background:#fff; color:#26384b; text-align:left; box-shadow:0 1px 2px rgb(15 23 42 / .04); }
+.compact-select { position:relative; display:block; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
+.compact-select-trigger { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; min-width:0; max-width:100%; min-height:44px; box-sizing:border-box; padding:9px 12px; border:1px solid #d7e0e9; border-radius:10px; background:#fff; color:#26384b; text-align:left; box-shadow:0 1px 2px rgb(15 23 42 / .04); }
 .compact-select-trigger:hover { border-color:#aab9c9; background:#fbfdff; }
 .compact-select-trigger:focus-visible { outline:2px solid #35a9a9; outline-offset:2px; }
 .compact-select-trigger span:first-child { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

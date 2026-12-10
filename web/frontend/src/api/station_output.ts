@@ -9,3 +9,9 @@ export function publish_station_output(title: string, value: unknown, console_ou
   station_output_value.value = value
   station_output_is_console.value = console_output
 }
+
+export function clear_station_output(): void {
+  station_output_value.value = null
+  station_output_title.value = 'Вывод станции'
+  station_output_is_console.value = false
+}

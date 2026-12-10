@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import { NAV_GROUPS, get_items_in_group } from '@/navigation'
 import { PHONE_QUERY, use_media_query } from '@/composables/use_media_query'
 import { restore_station_session, station_connected, station_name } from '@/api/station_session'
+import { clear_station_output } from '@/api/station_output'
 import brand_mark from '../assets/app_icon_mark_dark.png'
 
 const is_phone = use_media_query(PHONE_QUERY)
@@ -18,7 +19,7 @@ function close_menu(restore_focus = false): void {
   if (restore_focus) menu.value.querySelector('summary')?.focus()
 }
 router.beforeEach(() => { is_navigating.value = true })
-router.afterEach(() => { is_navigating.value = false; close_menu() })
+router.afterEach(() => { is_navigating.value = false; close_menu(); clear_station_output() })
 router.onError(() => { is_navigating.value = false })
 onMounted(() => { void restore_station_session() })
 </script>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import PageHeader from '@/components/page_header.vue'
 import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
@@ -9,6 +10,8 @@ import {
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 import { publish_station_output } from '@/api/station_output'
+
+const route = useRoute()
 
 const props = withDefaults(defineProps<{
   section: StationConfigSection
@@ -347,8 +350,9 @@ async function save(): Promise<void> {
   }
   if (field_is_boolean.value) value = editor_boolean.value
   else if (field_is_number.value) {
-    value = Number(editor_number.value)
-    if (!editor_number.value.trim() || !Number.isFinite(value)) {
+    const numeric_text = String(editor_number.value ?? '').trim()
+    value = Number(numeric_text)
+    if (!numeric_text || !Number.isFinite(value)) {
       error.value = 'Введите корректное число.'
       return
     }
@@ -392,7 +396,8 @@ async function save(): Promise<void> {
 }
 const output_result = ref<unknown>(null)
 
-watch(() => [props.section, props.device_kind], () => { void load() })
+watch(() => [props.section, props.device_kind], () => { output_result.value = null; void load() })
+watch(() => route.fullPath, () => { output_result.value = null })
 watch(selected, () => { if (field_path.value) update_value() })
 onMounted(load)
 </script>
@@ -447,7 +452,7 @@ onMounted(load)
           </label>
           <label v-else-if="field_is_number">
             <span class="field-label">Новое значение</span>
-            <input v-model="editor_number" type="number" step="any" />
+            <input v-model="editor_number" type="text" inputmode="decimal" autocomplete="off" />
           </label>
           <div v-else-if="field_is_array" class="array-editor">
             <span class="field-label">Элементы списка</span>
@@ -474,7 +479,7 @@ onMounted(load)
               <JsonTreeViewer :value="redact_secrets(selected_field_value)" />
             </div>
           </label>
-          <button class="btn btn-primary" :disabled="saving || loading || !field_path.trim() || !selected" @click="save">{{ saving ? 'Сохранение…' : 'Сохранить PATCH' }}</button>
+          <button class="btn btn-primary" :disabled="saving || loading || !field_path.trim() || !selected" @click="save">{{ saving ? 'Обновление…' : 'Обновить' }}</button>
         </section>
         <section v-if="creating" class="panel form config-create">
           <div class="config-section-heading"><h2>Новая запись</h2><button class="btn" type="button" @click="creating = false">Отмена</button></div>
@@ -512,7 +517,15 @@ onMounted(load)
 </template>
 
 <style scoped>
-.config-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(280px,.9fr); gap:14px; align-items:start; }
+.config-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr); gap:14px; align-items:start; min-width:0; width:100%; max-width:100%; }
+.config-layout > *, .config-editor, .config-create, .config-list { min-width:0; width:100%; max-width:100%; box-sizing:border-box; }
+.config-editor > label, .config-create > label, .config-editor .array-editor, .config-editor .json-preview { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; width:100%; max-width:100%; }
+.config-editor input, .config-editor textarea, .config-editor select, .config-editor .compact-select, .config-editor .compact-select-trigger, .config-create input, .config-create textarea, .config-create select, .config-create .compact-select, .config-create .compact-select-trigger { display:block; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
+.config-editor > .btn, .config-create > .btn, .config-editor .array-editor > .btn { width:100%; min-width:0; max-width:100%; box-sizing:border-box; white-space:normal; overflow-wrap:anywhere; }
+.config-editor .array-item .btn { width:auto; flex:0 0 auto; }
+.config-editor .compact-select-trigger > span:first-child { min-width:0; max-width:calc(100% - 28px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.config-editor .array-item { display:flex; min-width:0; max-width:100%; }
+.config-editor .array-item input { flex:1 1 0; width:1%; }
 .config-list h2, .config-editor h2, .config-create h2 { margin-bottom:12px; }
 .config-section-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
 .config-section-heading h2 { margin:0; }
@@ -534,5 +547,5 @@ onMounted(load)
 .array-item { display:flex; gap:8px; }
 .array-item input { min-width:0; flex:1; }
 .config-editor select { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-@media(max-width:800px) { .config-layout { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:800px) { .config-layout { grid-template-columns:minmax(0,1fr); } .config-layout > * { width:100%; } .config-editor, .config-create { padding-inline:12px; } }
 </style>

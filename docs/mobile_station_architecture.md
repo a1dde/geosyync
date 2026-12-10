@@ -31,11 +31,11 @@
 - На экране «Узел» Android APK автоматически ищет `_geosync._tcp.local.` через `NsdManager`; браузерная версия не имеет универсального mDNS API и использует резервный ручной ввод адреса.
 - После DNS-SD разрешения Android Bridge возвращает IPv4, порт и доступные TXT-поля (`station_id`, `station_name`, `api_version`).
 - mDNS используется только для обнаружения адреса и порта станции. Сразу после выбора найденной станции приложение показывает поле Bearer-токена; проверка API выполняется только после ввода токена.
-- `GET /api/v1/discovery` возвращает идентификатор станции и канонический `api_base_url`. После discovery все защищённые запросы (`status`, `system`, конфигурация и операции) выполняются с `Authorization: Bearer <token>`. Сам discovery остаётся публичным маршрутом.
+- `GET /api/v1/discovery` возвращает идентификатор станции и канонический `api_base_url` только после проверки `Authorization: Bearer <token>`. Discovery не заменяет авторизацию: каждый HTTP-запрос к API, включая проверку идентификатора, требует действующий токен.
 - После ввода токена приложение проверяет авторизацию запросом `GET /api/v1/status`.
-- Адрес, API URL и токен хранятся в `sessionStorage` WebView на время сессии приложения.
+- В `sessionStorage` сохраняются только адрес станции и API URL. Bearer-токен хранится только в оперативном состоянии активной сессии и не восстанавливается после перезапуска.
 - Состояние активного подключения хранится в модуле `api/station_session.ts`, а не внутри route-компонента. Поэтому переходы между вкладками не сбрасывают соединение.
-- При запуске приложения сохранённая сессия восстанавливается проверкой Discovery + Status. Если проверка не проходит, рабочие вкладки остаются заблокированы до повторного подключения.
+- При запуске приложения сохранённый адрес подставляется в форму подключения, но токен обязательно запрашивается заново. Автоматическое восстановление авторизованной сессии отключено.
 
 ## Архитектура клиента
 
@@ -93,12 +93,12 @@
 
 ## Безопасность
 
-- Bearer-токен не отправляется в Discovery.
+- Bearer-токен не публикуется через mDNS. HTTP-запрос `/api/v1/discovery` выполняется только с `Authorization: Bearer <token>`.
 - В APK HTTP разрешён только в пределах локальных/private адресов согласно проверкам Android bridge. HTTP не шифрует токен и данные; используйте доверенную сеть станции.
-- Токен хранится только в `sessionStorage`, не в `localStorage`.
+- Токен не сохраняется ни в `sessionStorage`, ни в `localStorage`; адрес станции может сохраняться отдельно от учётных данных.
 - UI не предоставляет произвольный URL, произвольный HTTP method, shell или PowerShell.
 - Изменение конфигурации API-токена станции может потребовать переподключения с новым токеном.
-- Удаление данных и импорт не представлены в основных рабочих вкладках; разрушительные операции не должны добавляться без отдельного UX подтверждения.
+- Удаление Measurements и очистка журналов доступны в панели «Обслуживание станции» на экранах «Узел» и «Данные». Обе операции требуют явного подтверждения; Android Bridge разрешает только эти строго ограниченные команды с пустым payload.
 
 ## Проверки и сопровождение
 
@@ -156,3 +156,21 @@
 `TPS setups`); они не подменяют физическое обнаружение или тест связи. После создания
 рекомендуется отдельно выполнить тест подключения и проверить фактический обмен с
 прибором.
+
+
+## Mobile maintenance and resilient configuration
+
+The mobile station view provides authenticated actions to delete all measurements and clear station logs. Log cleanup truncates `station.log` and removes rotated `station.log.*` files; each destructive action requires operator confirmation. The mDNS discovery result only fills the station address: the Bearer-token field remains visible and required. Numeric configuration edits are parsed explicitly before PATCH, and the `Обновить` action applies the value immediately and reloads the station configuration.
+
+
+## Устойчивость сессии при навигации
+
+Авторизованная сессия хранится в памяти приложения, а не в состоянии отдельного route-компонента. Повторный вызов `restore_station_session()` из-за монтирования вкладки возвращает уже активную сессию без перезаписи её токена сохранённым неавторизованным адресом. Временная ошибка сети или HTTP 401 отображается в текущем разделе и не переводит пользователя на выбор станции. Сессия завершается явной командой «Отключиться»; при закрытии приложения in-memory токен исчезает, а сохранённым остаётся только адрес станции.
+
+
+## Navigation and station status presentation
+
+- Station maintenance actions (delete measurements and clear logs) are presented only on the Data tab.
+- The Node tab reloads station status and system information when mounted while an authenticated in-memory session remains active.
+- Shared API response output is cleared after route navigation; configuration views also clear their local response panel when the route changes.
+- The configuration editor constrains grid children and all form controls to the available card width; long select labels are ellipsized in the trigger and remain readable in the dropdown.

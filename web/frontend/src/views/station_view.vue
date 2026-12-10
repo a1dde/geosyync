@@ -448,10 +448,6 @@ function format_bytes(value: unknown): string {
   return `${size.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ${units[unit_index]}`
 }
 
-function format_catalog_record(record: Record<string, unknown>): string {
-  return JSON.stringify(record, null, 2)
-}
-
 function device_label(device_id: string | undefined): string {
   if (!device_id) return 'Не указано'
   const device = devices.value.find((candidate) => candidate.id === device_id)
@@ -570,11 +566,6 @@ function record_label(record: StationRecord): string {
   return typeof record.event_id === 'string' ? record.event_id : 'Запись станции'
 }
 
-function raw_payload(record: StationRecord): string {
-  const payload = record.geocom_raw ?? record.raw_responses ?? record.measurements ?? record.values
-  return JSON.stringify(payload ?? record, null, 2)
-}
-
 async function find_local_stations(): Promise<void> {
   is_discovering.value = true
   nearby_stations_error.value = ''
@@ -595,6 +586,7 @@ async function find_local_stations(): Promise<void> {
 
 function select_local_station(station: DiscoveredStation): void {
   connection.value.base_url = station.base_url
+  connection.value.token = ''
   connection.value.api_base_url = undefined
   nearby_stations.value = []
   nearby_stations_error.value = ''
@@ -605,10 +597,10 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
   action_message.value = ''
   is_loading.value = true
   try {
-    const station_discovery = await discover_station(connection.value)
     if (!connection.value.token.trim()) {
       throw new Error('Введите Bearer-токен станции.')
     }
+    const station_discovery = await discover_station(connection.value)
     connection.value = {
       ...connection.value,
       api_base_url: station_discovery.api_base_url,
@@ -662,6 +654,8 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     return true
   } catch (error) {
     is_connected.value = false
+    connection.value = { ...connection.value, token: '' }
+    try { save_station_connection(connection.value) } catch { /* address persistence is optional */ }
     discovery.value = null
     status.value = null
     system.value = null
@@ -681,8 +675,8 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
 }
 
 function disconnect_station(): void {
-  clear_station_connection()
-  connection.value = { base_url: '', token: '' }
+  connection.value = { ...connection.value, token: '' }
+  try { save_station_connection(connection.value) } catch { clear_station_connection() }
   discovery.value = null
   status.value = null
   system.value = null
@@ -973,6 +967,20 @@ async function run_manual_operation(operation: 'learn' | 'measure'): Promise<voi
   }
 }
 
+async function clear_station_logs(): Promise<void> {
+  if (!window.confirm('Очистить текущий журнал станции и все ротированные файлы station.log? Операция необратима.')) return
+  if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
+  manual_busy.value = true
+  connection_error.value = ''
+  try {
+    const result = await run_station_command(connection.value, 'clear_logs', {})
+    set_operation_result('Очистка журналов', unwrap_result(result))
+    action_message.value = 'Журналы станции очищены.'
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Не удалось очистить журналы станции.'
+  } finally { manual_busy.value = false }
+}
+
 async function load_station_log(): Promise<void> {
   if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
   const lines = Number.parseInt(log_lines.value, 10)
@@ -1053,7 +1061,7 @@ onMounted(() => {
         Адрес станции
         <input
           v-model="connection.base_url"
-          @input="connection.api_base_url = undefined"
+          @input="connection.api_base_url = undefined; connection.token = ''"
           type="url"
           inputmode="url"
           autocomplete="url"
@@ -1502,8 +1510,9 @@ onMounted(() => {
         <div class="button-row data-maintenance">
           <button class="btn" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="export_station_data()">{{ command_busy ? 'Выполняется…' : 'Скачать полный архив данных' }}</button>
           <button class="btn btn-danger" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="clear_station_measurements()">Удалить все Measurements…</button>
+          <button class="btn btn-danger" :disabled="command_busy || manual_busy || config_busy || !!running_cycle_id" @click="clear_station_logs()">Очистить логи…</button>
         </div>
-        <p class="muted">Экспорт создаёт ZIP-архив данных станции. Удаление необратимо удаляет сохранённые Measurements и записи, ожидающие синхронизации; конфигурация и экспортированные архивы не удаляются.</p>
+        <p class="muted">Экспорт создаёт ZIP-архив данных станции. Удаление Measurements очищает историю измерений и очередь отправки, не затрагивая конфигурацию и архивы. Очистка логов удаляет текущий и ротированные station.log.</p>
       </section>
       </template>
     </template>
@@ -1518,7 +1527,9 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.connection-panel { display: grid; gap: 12px; max-width: 560px; }
+.connection-panel { display: grid; gap: 12px; width:100%; max-width:560px; min-width:0; box-sizing:border-box; }
+.connection-panel > *, .panel, .config-editor-grid, .config-editor-grid > *, .command-grid > * { min-width:0; max-width:100%; box-sizing:border-box; }
+.connection-panel input, .config-editor-grid input, .config-editor-grid select, .config-editor-grid textarea { width:100%; min-width:0; max-width:100%; box-sizing:border-box; }
 .log-lines-control { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
 .log-lines-control input { width: 90px; }
 .station-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin: 12px 0; }
@@ -1579,6 +1590,9 @@ dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 pre { max-height: 360px; overflow: auto; padding: 10px; background: var(--surface-alt); white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--font-numeric); }
 @media (max-width: 600px) {
   .station-summary, .nearby-stations li { align-items: flex-start; flex-direction: column; }
+  .connection-panel, .panel { width:100%; min-width:0; }
+  .config-editor-grid { grid-template-columns:minmax(0,1fr); }
+  .config-editor-grid > label, .config-editor-grid > button { min-width:0; width:100%; }
   .cycle-list li { grid-template-columns: minmax(0, 1fr); }
   .cycle-list li > button { grid-column: 1; grid-row: auto; }
   .cycle-list .btn { width: 100%; }

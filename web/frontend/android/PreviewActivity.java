@@ -141,7 +141,13 @@ public final class PreviewActivity extends Activity {
                 String response_body;
                 HttpURLConnection connection = null;
                 try {
-                    String api_route = validate_request(base_url, method, path, body);
+                    validate_request(base_url, method, path, body);
+                    if (token == null || token.trim().isEmpty()) {
+                        status = 401;
+                        response_body = "{\"detail\":\"unauthorized\"}";
+                        send_response(request_id, status, response_body);
+                        return;
+                    }
                     URL request_url = new URL(base_url + path);
                     connection = (HttpURLConnection) request_url.openConnection();
                     connection.setRequestMethod(method);
@@ -149,9 +155,7 @@ public final class PreviewActivity extends Activity {
                     connection.setReadTimeout(600000);
                     connection.setInstanceFollowRedirects(false);
                     connection.setRequestProperty("Accept", "application/json");
-                    if (!"/discovery".equals(api_route) && token != null && !token.trim().isEmpty()) {
-                        connection.setRequestProperty("Authorization", "Bearer " + token.trim());
-                    }
+                    connection.setRequestProperty("Authorization", "Bearer " + token.trim());
                     if ("POST".equals(method) || "PATCH".equals(method)) {
                         connection.setDoOutput(true);
                         connection.setRequestProperty("Content-Type", "application/json");
@@ -172,6 +176,9 @@ public final class PreviewActivity extends Activity {
                 } catch (Exception error) {
                     response_body = error.getMessage() == null
                         ? "Не удалось выполнить запрос к станции." : error.getMessage();
+                    if (token != null && !token.isEmpty()) {
+                        response_body = response_body.replace(token, "[REDACTED]");
+                    }
                 } finally {
                     if (connection != null) connection.disconnect();
                 }
@@ -191,6 +198,10 @@ public final class PreviewActivity extends Activity {
             station_executor.execute(() -> {
                 try {
                     validate_request(base_url, "GET", path, null);
+                    if (token == null || token.trim().isEmpty()) {
+                        send_response(request_id, 401, "{\"detail\":\"unauthorized\"}");
+                        return;
+                    }
                     if (!"/data/export".equals(path)) {
                         throw new IOException("Разрешено скачивание только архива данных станции.");
                     }
@@ -209,16 +220,15 @@ public final class PreviewActivity extends Activity {
                         request.setDestinationInExternalFilesDir(PreviewActivity.this,
                             Environment.DIRECTORY_DOWNLOADS, archive_name);
                     }
-                    if (token != null && !token.trim().isEmpty()) {
-                        request.addRequestHeader("Authorization", "Bearer " + token.trim());
-                    }
+                    request.addRequestHeader("Authorization", "Bearer " + token.trim());
                     long download_id = manager.enqueue(request);
                     send_response(request_id, 200, new JSONObject()
                         .put("message", "Скачивание архива запущено: " + archive_name + ". Файл появится в папке Downloads.")
                         .put("download_id", download_id).toString());
                 } catch (Exception error) {
-                    send_response(request_id, 400, new JSONObject()
-                        .put("detail", error.getMessage() == null ? "Не удалось начать скачивание." : error.getMessage()).toString());
+                    String detail = error.getMessage() == null ? "Не удалось начать скачивание." : error.getMessage();
+                    if (token != null && !token.isEmpty()) detail = detail.replace(token, "[REDACTED]");
+                    send_response(request_id, 400, new JSONObject().put("detail", detail).toString());
                 }
             });
         }
@@ -526,7 +536,9 @@ public final class PreviewActivity extends Activity {
                     || "logs".equals(action) || "get_config".equals(action)
                     || "get_config_section".equals(action) || "get_device_config".equals(action)
                     || "recent_data".equals(action)) return true;
-            if ("delete_measurements".equals(action)) return payload.length() == 0;
+            if ("delete_measurements".equals(action) || "clear_logs".equals(action)) {
+                return payload.length() == 0;
+            }
             if ("patch_config".equals(action)) {
                 String section = payload.optString("section", "");
                 String item_id = payload.optString("item_id", "");

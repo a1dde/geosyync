@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import PageHeader from '@/components/page_header.vue'
 import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import {
-  discover_local_stations, discover_station, read_station_status, read_station_system,
+  discover_local_stations, discover_station, read_station_status, read_station_system, save_station_connection,
   type DiscoveredStation, type StationConnection,
 } from '@/api/station_client'
 import {
@@ -21,27 +21,7 @@ const loading = ref(false)
 const scanning = ref(false)
 const notice = ref('')
 const selected_station = ref<DiscoveredStation | null>(null)
-const manual_mode = ref(false)
 const discovery_supported = has_native_bridge
-
-const system_rows = computed(() => {
-  if (!system.value) return [] as { path: string; value: string }[]
-  const rows: { path: string; value: string }[] = []
-  const visit = (value: unknown, path: string) => {
-    if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-      const entries = Object.entries(value as Record<string, unknown>)
-      if (!entries.length) rows.push({ path, value: '—' })
-      else for (const [key, child] of entries) visit(child, path ? `${path}.${key}` : key)
-      return
-    }
-    const display = value === null || value === undefined ? '—'
-      : typeof value === 'string' ? value
-      : typeof value === 'object' ? JSON.stringify(value) : String(value)
-    rows.push({ path, value: display })
-  }
-  visit(system.value, '')
-  return rows
-})
 
 async function scan(): Promise<void> {
   scanning.value = true
@@ -51,9 +31,7 @@ async function scan(): Promise<void> {
   selected_station.value = null
   try {
     const found = await discover_local_stations()
-    // mDNS discovery is intentionally independent of HTTP authentication.
-    // The user supplies the Bearer token after selecting a discovered station;
-    // the first authenticated API request is made by connect().
+    // mDNS only discovers network endpoints; it never authenticates a station.
     stations.value = found
     if (stations.value.length === 1) select_station(stations.value[0]!)
     else if (stations.value.length === 0) notice.value = 'Станции GEOSYNC не найдены. Убедитесь, что телефон подключён к Wi-Fi станции.'
@@ -65,7 +43,7 @@ async function scan(): Promise<void> {
 function select_station(station: DiscoveredStation): void {
   selected_station.value = station
   draft.value.base_url = station.base_url
-  manual_mode.value = false
+  draft.value.token = ''
 }
 
 async function connect(): Promise<void> {
@@ -76,6 +54,7 @@ async function connect(): Promise<void> {
   try {
     const supplied = { ...draft.value, base_url: draft.value.base_url.trim(), token: draft.value.token.trim() }
     if (!supplied.token) throw new Error('Введите Bearer-токен станции.')
+    if (!supplied.base_url) throw new Error('Укажите адрес станции.')
     const identity = await discover_station(supplied)
     const connection = { ...supplied, api_base_url: identity.api_base_url }
     const [next_status, next_system] = await Promise.all([
@@ -88,7 +67,10 @@ async function connect(): Promise<void> {
     notice.value = 'Соединение установлено.'
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Не удалось подключиться к станции.'
+    const address = draft.value.base_url
     deactivate_station_session()
+    try { save_station_connection({ base_url: address, token: '' }) } catch { /* saved address is optional */ }
+    draft.value = { base_url: address, token: '' }
   } finally { loading.value = false }
 }
 
@@ -103,7 +85,9 @@ async function refresh(): Promise<void> {
     status.value = next_status
     system.value = next_system
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Станция недоступна.'
+    // Keep the authenticated session alive across transient network errors.
+    // The user explicitly ends it with «Отключиться» or by closing the app.
+    error.value = cause instanceof Error ? cause.message : 'Станция временно недоступна. Повторите попытку.'
   } finally { loading.value = false }
 }
 
@@ -117,13 +101,17 @@ function disconnect(): void {
 
 onMounted(async () => {
   try {
-    const restored = await restore_station_session()
-    if (restored) {
-      draft.value = { ...station_connection.value }
+    await restore_station_session()
+    if (station_connected.value) {
+      // Route views are recreated during navigation. Re-fetch the summary so
+      // the system information is visible whenever the user returns to Узел.
       await refresh()
-    } else if (discovery_supported) {
-      await scan()
+      return
     }
+    if (station_connection.value.base_url) {
+      draft.value = { ...station_connection.value, token: '' }
+    }
+    if (discovery_supported) await scan()
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Не удалось восстановить сеанс.'
   }
@@ -157,22 +145,19 @@ onMounted(async () => {
         <p v-else-if="!scanning" class="muted">Станции не найдены. Проверьте подключение к Wi-Fi и повторите поиск.</p>
       </div>
       <p v-else class="notice">Автоматическое mDNS-обнаружение доступно в Android APK. В браузере используйте резервное ручное подключение.</p>
-      <div class="button-row manual-toggle">
-        <button class="btn" type="button" @click="manual_mode = !manual_mode">{{ manual_mode ? 'Скрыть ручное подключение' : 'Подключиться вручную' }}</button>
-      </div>
-      <div v-if="selected_station || manual_mode" class="form-grid connection-fields">
-        <label v-if="manual_mode" class="wide">
+      <div class="form-grid connection-fields">
+        <label class="wide">
           <span class="field-label">Адрес станции</span>
-          <input v-model="draft.base_url" required placeholder="http://192.168.77.1:8766" autocomplete="url" />
+          <input v-model="draft.base_url" @input="draft.token = ''" required placeholder="http://192.168.77.1:8766" autocomplete="url" />
+          <span v-if="selected_station" class="muted">Выбрано через mDNS: {{ selected_station.service_name }}</span>
         </label>
-        <div v-else class="wide selected-address"><span class="field-label">Выбранная станция</span><strong>{{ selected_station?.base_url }}</strong></div>
         <label class="wide">
           <span class="field-label">Bearer-токен</span>
           <input v-model="draft.token" required type="password" autocomplete="off" />
         </label>
       </div>
-      <div v-if="selected_station || manual_mode" class="button-row">
-        <button class="btn btn-primary" type="submit" :disabled="loading || !draft.base_url.trim() || !draft.token.trim() || false">{{ loading ? 'Проверка API…' : 'Проверить и подключиться' }}</button>
+      <div class="button-row">
+        <button class="btn btn-primary" type="submit" :disabled="loading || !draft.base_url.trim() || !draft.token.trim()">{{ loading ? 'Проверка API…' : 'Проверить и подключиться' }}</button>
       </div>
     </form>
     <section v-else class="panel station-summary">
