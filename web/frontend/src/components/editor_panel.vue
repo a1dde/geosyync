@@ -22,6 +22,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
 const has_input = ref(false)
+const collapsed = ref(false)
 
 function can_discard(): boolean {
   return !props.is_saving && !props.is_busy && (!(props.is_dirty ?? has_input.value)
@@ -50,7 +51,11 @@ if (inject(matchedRouteKey, null)?.value) {
   <aside class="panel editor" :aria-label="title">
     <header class="editor-head">
       <h2>{{ title }}</h2>
-      <button
+      <div class="editor-head-actions">
+        <button class="collapse" type="button" :aria-expanded="!collapsed" @click="collapsed = !collapsed">
+          {{ collapsed ? 'Развернуть' : 'Свернуть' }}
+        </button>
+        <button
         class="close"
         type="button"
         aria-label="Закрыть"
@@ -58,10 +63,12 @@ if (inject(matchedRouteKey, null)?.value) {
         @click="request_cancel"
       >
         ×
-      </button>
+        </button>
+      </div>
     </header>
 
     <!-- Row actions the page header holds on a desktop; the sheet covers it on a phone. -->
+    <template v-if="!collapsed">
     <div v-if="$slots.tools" class="tools">
       <slot name="tools" />
     </div>
@@ -85,6 +92,7 @@ if (inject(matchedRouteKey, null)?.value) {
         </button>
       </div>
     </form>
+    </template>
   </aside>
 </template>
 
@@ -103,7 +111,12 @@ if (inject(matchedRouteKey, null)?.value) {
 
 h2 {
   font-size: 14px;
+  min-width: 0;
 }
+
+.editor-head-actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+.collapse { border:1px solid var(--border); border-radius:8px; padding:6px 10px; background:var(--surface); color:var(--text-secondary); font:inherit; font-size:12px; cursor:pointer; }
+.collapse:hover { border-color:var(--accent); color:var(--text); }
 
 .close {
   display: none;
@@ -183,6 +196,8 @@ h2 {
   .close {
     display: block;
   }
+  .editor-head-actions { gap:6px; }
+  .collapse { min-height:36px; }
 
   .tools {
     display: flex;

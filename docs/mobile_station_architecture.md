@@ -23,6 +23,8 @@
 | `/data` | TPS observations, Cycles, справка и ZIP-экспорт | `/data/recent`, `/data/export` |
 | `/output` | Консоль и JSON-таблица | `/command` action `logs`, `/data/recent` |
 
+The configuration editor loads `/devices/drivers` whenever the `devices` section is opened. The same enum-backed station catalog powers both device creation and PATCH editing of the `driver` field; sensor and total-station drivers are filtered by the selected device kind. A missing descriptor is reported by the API and is not offered as a selectable driver.
+
 Группы намеренно не представлены как отдельная конфигурация: Field_Node не имеет раздела `groups` и не предоставляет API управления группами. Создание фиктивного экрана групп привело бы к расхождению UI и серверной модели. Если группировка точек нужна полевой станции, это отдельное расширение доменной модели и API.
 
 ## Сессия станции
@@ -177,4 +179,12 @@ The mobile station view provides authenticated actions to delete all measurement
 
 ### Sensor driver catalog
 
-When a Field_Node session is active, the sensor editor reads `GET /api/v1/sensors/drivers` from that station. The list is built from the station's `sensors/` JSON descriptors and requires the active Bearer token. The editor does not select the first driver automatically; a user must explicitly choose a driver. In standalone control-desk mode, the existing project API remains the source of its driver catalog.
+When a Field_Node session is active, the sensor editor reads `GET /api/v1/sensors/drivers` from that station. The selectable list comes from the explicit `SensorDriverKey` enum; JSON descriptors are loaded by exact key only to enrich metadata. The endpoint requires the active Bearer token. The editor does not select the first driver automatically; a user must explicitly choose a driver. The current supported system consists of Field_Node and Geosync_Web.
+
+
+## Station device driver catalog
+
+The station configuration editor loads selectable device drivers from the authenticated
+`GET /api/v1/devices/drivers` endpoint. Field_Node builds this list from the explicit `SensorDriverKey` and `TotalStationDriverKey` enums. JSON descriptors are loaded by exact key and the Docker image must copy `sensors/` into the runtime image. The editor
+filters this catalogue by device kind (`sensor` / `tps`), requires an explicit selection,
+and never assigns a default driver. Android WebView Bridge allows this read-only route.

@@ -20,18 +20,21 @@ const drivers: SensorDriver[] = [
 
 describe('SensorTypePicker', () => {
   it('requires an explicit driver selection and does not select the first catalog item', () => {
-    const wrapper = mount(SensorTypePicker, { props: { modelValue: '', drivers } })
-    const select = wrapper.get('select')
-    expect((select.element as HTMLSelectElement).value).toBe('')
-    expect(select.findAll('option').map((option) => option.attributes('value')))
-      .toEqual(['', 'inclinometer/nivel210', 'gnss/spider_http'])
-    expect(select.attributes('required')).toBeDefined()
-    expect(select.findAll('option')[2]!.attributes('disabled')).toBeDefined()
+    const wrapper = mount(SensorTypePicker, { props: { modelValue: '', drivers }, attachTo: document.body })
+    const trigger = wrapper.get('.compact-select-trigger')
+    expect(trigger.text()).toContain('Выберите драйвер из каталога станции')
+    expect(trigger.attributes('aria-haspopup')).toBe('listbox')
+    expect(wrapper.find('.compact-select-menu').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('emits the selected Field_Node driver key', async () => {
-    const wrapper = mount(SensorTypePicker, { props: { modelValue: '', drivers } })
-    await wrapper.get('select').setValue('inclinometer/nivel210')
+    const wrapper = mount(SensorTypePicker, { props: { modelValue: '', drivers }, attachTo: document.body })
+    await wrapper.get('.compact-select-trigger').trigger('click')
+    const option = document.body.querySelector('[role=option]:not(:disabled)') as HTMLButtonElement
+    expect(option).not.toBeNull()
+    option.click()
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['inclinometer/nivel210'])
+    wrapper.unmount()
   })
 })

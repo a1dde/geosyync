@@ -110,6 +110,8 @@ onMounted(load)
         <button class="btn" :class="{ 'btn-primary': mode === 'measure' }" role="tab" :aria-selected="mode === 'measure'" @click="mode = 'measure'; result = null">Single Measure</button>
         <button class="btn" :class="{ 'btn-primary': mode === 'cycle' }" role="tab" :aria-selected="mode === 'cycle'" @click="mode = 'cycle'; result = null">Cycle start</button>
       </div>
+      <details class="operation-config-collapse" open>
+        <summary>Параметры операции</summary>
       <section class="panel form operation-form">
         <p v-if="loading" class="muted">Загрузка конфигурации…</p>
         <template v-else-if="mode === 'cycle'">
@@ -144,6 +146,7 @@ onMounted(load)
           {{ busy ? 'Выполняется…' : mode === 'learn' ? 'Выполнить Learn' : mode === 'measure' ? 'Измерить пункт' : 'Запустить цикл' }}
         </button>
       </section>
+      </details>
       <StationResultPanel v-if="result !== null" :title="result_title" :result="result" />
     </template>
   </section>
@@ -151,6 +154,10 @@ onMounted(load)
 
 <style scoped>
 .operation-modes { margin-bottom:14px; }
+.operation-config-collapse { margin-bottom:14px; }
+.operation-config-collapse > summary { cursor:pointer; font-weight:700; padding:12px 15px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+.operation-config-collapse[open] > summary { border-radius:12px 12px 0 0; }
+.operation-config-collapse[open] > .operation-form { border-radius:0 0 12px 12px; margin-top:0; }
 .operation-form { display:grid; gap:14px; max-width:820px; }
 .learn-extra { padding-top:12px; border-top:1px solid var(--border); }
 .check-field { display:flex; align-items:center; gap:8px; align-self:end; min-height:40px; }

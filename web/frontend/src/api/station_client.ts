@@ -126,6 +126,17 @@ export type StationRecentData = {
   records: StationRecord[]
 }
 
+export type StationDeviceDriver = {
+  key: string
+  name: string
+  device_kind: 'sensor' | 'tps'
+  sensor_type: string
+  description: string
+  observations: string[]
+  link_modes: string[]
+  descriptor_available?: boolean
+}
+
 export type StationSensorDriver = {
   key: string
   name: string
@@ -338,7 +349,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
     return [
       `${STATION_API_PREFIX}/discovery`, `${STATION_API_PREFIX}/status`,
       `${STATION_API_PREFIX}/system`, `${STATION_API_PREFIX}/devices/discovered`,
-      `${STATION_API_PREFIX}/sensors/drivers`,
+      `${STATION_API_PREFIX}/sensors/drivers`, `${STATION_API_PREFIX}/devices/drivers`,
     ].includes(path) || config_section.test(path) || recent_data.test(path)
   }
   const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
@@ -537,6 +548,30 @@ export async function station_request<T>(
     throw new Error('Не удалось связаться со станцией. Проверьте адрес и локальную сеть.')
   }
   return _read_response<T>(response.status, await response.text(), connection.token.trim())
+}
+
+export async function read_station_device_drivers(connection: StationConnection): Promise<StationDeviceDriver[]> {
+  const result = await station_request<unknown>(connection, `${STATION_API_PREFIX}/devices/drivers`)
+  if (!Array.isArray(result)) throw new Error('Field_Node вернул некорректный каталог драйверов.')
+  return result.map((item): StationDeviceDriver => {
+    if (!_is_record(item)
+      || typeof item.key !== 'string' || !item.key
+      || typeof item.name !== 'string' || !item.name
+      || (item.device_kind !== 'sensor' && item.device_kind !== 'tps')
+      || typeof item.sensor_type !== 'string'
+      || typeof item.description !== 'string'
+      || !Array.isArray(item.observations) || !item.observations.every((value) => typeof value === 'string')
+      || !Array.isArray(item.link_modes) || !item.link_modes.every((value) => typeof value === 'string')) {
+      throw new Error('Field_Node вернул драйвер с некорректным описанием.')
+    }
+    return {
+      key: item.key, name: item.name, device_kind: item.device_kind,
+      sensor_type: item.sensor_type, description: item.description,
+      observations: item.observations, link_modes: item.link_modes,
+      ...(typeof item.descriptor_available === 'boolean'
+        ? { descriptor_available: item.descriptor_available } : {}),
+    }
+  })
 }
 
 export function read_station_sensor_drivers(connection: StationConnection): Promise<StationSensorDriver[]> {

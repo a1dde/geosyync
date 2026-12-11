@@ -21,6 +21,7 @@ import {
   read_station_setups,
   read_station_status,
   read_station_sensor_drivers,
+  read_station_device_drivers,
   run_station_cycle,
   save_station_connection,
   station_request,
@@ -99,6 +100,21 @@ describe('station API client', () => {
     expect(fetch_mock.mock.calls[0]![0]).toBe(
       `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/sensors/drivers`,
     )
+    expect(fetch_mock.mock.calls[0]![1].headers.Authorization).toBe('Bearer station-token')
+  })
+
+  it('loads the unified device driver catalog including the TPS driver', async () => {
+    const drivers = [
+      { key: 'geotech/izmerkon_dh33', name: 'Izmerkon DH33', device_kind: 'sensor',
+        sensor_type: 'piezometer', description: 'Modbus sensor', observations: ['read'],
+        link_modes: ['rs232'] },
+      { key: 'geocom', name: 'GeoCOM', device_kind: 'tps', sensor_type: 'totalstation',
+        description: 'Leica GeoCOM', observations: ['getValues'], link_modes: ['rs232', 'tcp'] },
+    ]
+    const fetch_mock = vi.fn().mockResolvedValue(respond(drivers))
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(read_station_device_drivers(SAME_ORIGIN_CONNECTION)).resolves.toEqual(drivers)
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/devices/drivers`)
     expect(fetch_mock.mock.calls[0]![1].headers.Authorization).toBe('Bearer station-token')
   })
 

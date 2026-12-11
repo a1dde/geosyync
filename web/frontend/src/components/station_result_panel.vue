@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import JsonTreeViewer from '@/components/json_tree_viewer.vue'
+import SystemInfoPanel from '@/components/system_info_panel.vue'
 import { computed } from 'vue'
+import { is_system_info_payload } from '@/domain/system_info'
 
 
 const props = defineProps<{
@@ -17,16 +19,16 @@ function format_value(value: unknown): string {
 }
 
 
+const is_system_info = computed(() => is_system_info_payload(props.result))
 const is_console = computed(() => props.console_output || typeof props.result === 'string')
-const console_text = computed(() => typeof props.result === 'string'
-  ? props.result
-  : format_value(props.result))
+const console_text = computed(() => typeof props.result === 'string' ? props.result : format_value(props.result))
 </script>
 
 <template>
   <section class="panel station-result" aria-live="polite">
     <h2>{{ title }}</h2>
-    <pre v-if="is_console" class="console-output">{{ console_text }}</pre>
+    <SystemInfoPanel v-if="is_system_info" :value="result" />
+    <pre v-else-if="is_console" class="console-output">{{ console_text }}</pre>
     <JsonTreeViewer v-else :value="result" />
   </section>
 </template>

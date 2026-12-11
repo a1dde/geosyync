@@ -6,7 +6,9 @@ import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 import CompactSelect from '@/components/compact_select.vue'
 import {
-  create_station_config_entry, create_station_device_config, patch_station_config, read_station_config_section, type StationConfigSection,
+  create_station_config_entry, create_station_device_config, patch_station_config,
+  read_station_config_section, read_station_device_drivers,
+  type StationConfigSection, type StationDeviceDriver,
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 import { publish_station_output } from '@/api/station_output'
@@ -53,6 +55,9 @@ const create_host = ref('192.168.1.100')
 const create_port = ref('10001')
 const create_devices = ref<Record<string, unknown>[]>([])
 const create_points = ref<Record<string, unknown>[]>([])
+const create_driver_catalog = ref<StationDeviceDriver[]>([])
+const create_drivers_loading = ref(false)
+const driver_catalog_error = ref('')
 
 type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
 type FieldOption = { path: string; label: string }
@@ -156,6 +161,22 @@ const entries = computed<ConfigEntry[]>(() => {
 const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value) ?? entries.value[0] ?? null)
 const is_collection = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
 const can_create_entry = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
+const available_create_drivers = computed(() => create_driver_catalog.value
+  .filter((driver) => driver.device_kind === create_device_kind.value && driver.descriptor_available !== false)
+  .slice().sort((left, right) => left.name.localeCompare(right.name, 'ru')))
+const selected_create_driver = computed(() =>
+  available_create_drivers.value.find((driver) => driver.key === create_driver.value) ?? null)
+const patch_driver_kind = computed<'sensor' | 'tps'>(() => {
+  const kind = String(selected.value?.value.kind ?? '').toLowerCase()
+  return ['tps', 'leica', 'total_station'].includes(kind) ? 'tps' : 'sensor'
+})
+const available_patch_drivers = computed(() => create_driver_catalog.value
+  .filter((driver) => driver.device_kind === patch_driver_kind.value && driver.descriptor_available !== false)
+  .slice().sort((left, right) => left.name.localeCompare(right.name, 'ru')))
+const selected_patch_driver = computed(() =>
+  available_patch_drivers.value.find((driver) => driver.key === editor_text.value) ?? null)
+watch(create_device_kind, () => { create_driver.value = '' })
+
 
 const is_secret_field = (field: string): boolean => /token|password|secret|credential|private_key/i.test(field)
 function redact_secrets(value: unknown): unknown {
@@ -191,7 +212,20 @@ const enum_options: Record<string, { value: string; label: string }[]> = {
   ],
   cycle_type: [{ value: 'leica', label: 'Тахеометр' }, { value: 'sensors', label: 'Датчики' }],
 }
-const field_enum_options = computed(() => enum_options[field_path.value] ?? [])
+const field_enum_options = computed(() => {
+  if (props.section === 'devices' && field_path.value === 'driver') {
+    const options = available_patch_drivers.value.map((driver) => ({
+      value: driver.key,
+      label: `${driver.name} · ${driver.key}`,
+    }))
+    const current = typeof selected_field_value.value === 'string' ? selected_field_value.value : ''
+    if (current && !options.some((option) => option.value === current)) {
+      options.unshift({ value: current, label: `${current} · отсутствует в реестре` })
+    }
+    return options
+  }
+  return enum_options[field_path.value] ?? []
+})
 const field_enum_select_options = computed(() => field_enum_options.value.map((option) => ({ value: option.value, label: option.label })))
 function choose_field(path: string): void {
   field_path.value = path
@@ -215,7 +249,12 @@ async function open_create_entry(): Promise<void> {
   create_id.value = id
   create_name.value = props.section === 'devices' ? (props.device_kind === 'sensor' ? 'Новый датчик' : 'Новый тахеометр') : props.section === 'cycles' ? 'Новый цикл' : props.section === 'points' ? 'Новая точка' : 'Новое стояние'
   create_device_kind.value = props.device_kind === 'sensor' ? 'sensor' : 'tps'
-  create_driver.value = create_device_kind.value === 'sensor' ? 'dh33' : 'leica'
+  create_driver.value = ''
+  error.value = ''
+  message.value = ''
+  if (props.section === 'devices') {
+    await load_driver_catalog()
+  }
   create_connection_type.value = 'serial'
   create_point_ids.value = []
   create_sensor_ids.value = []
@@ -245,8 +284,21 @@ async function open_create_entry(): Promise<void> {
 
   }
   creating.value = true
-  error.value = ''
-  message.value = ''
+}
+
+async function load_driver_catalog(): Promise<void> {
+  if (create_drivers_loading.value) return
+  create_drivers_loading.value = true
+  driver_catalog_error.value = ''
+  try {
+    create_driver_catalog.value = await read_station_device_drivers(station_connection.value)
+  } catch (cause) {
+    create_driver_catalog.value = []
+    driver_catalog_error.value = cause instanceof Error
+      ? cause.message : 'Не удалось загрузить каталог драйверов Field_Node.'
+  } finally {
+    create_drivers_loading.value = false
+  }
 }
 
 async function create_entry(): Promise<void> {
@@ -255,10 +307,10 @@ async function create_entry(): Promise<void> {
   try {
     if (props.section === 'devices') {
       const baud = Number(create_baud.value), address = Number(create_bus_address.value), port = Number(create_port.value)
-      if (create_device_kind.value === 'sensor' && !create_driver.value.trim()) throw new Error('Укажите драйвер датчика.')
+      if (!selected_create_driver.value) throw new Error('Выберите драйвер из каталога Field_Node.')
       if (create_connection_type.value === 'serial' && (!Number.isInteger(baud) || baud < 300)) throw new Error('Проверьте скорость последовательного порта.')
       if (create_connection_type.value === 'tcp' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Проверьте TCP-порт.')
-      entry = { id: create_id.value.trim(), kind: create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: create_driver.value.trim(),
+      entry = { id: create_id.value.trim(), kind: create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address }, options: {} }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
@@ -314,6 +366,11 @@ async function load(): Promise<void> {
   message.value = ''
   try {
     raw.value = await read_station_config_section(station_connection.value, props.section)
+    if (props.section === 'devices') await load_driver_catalog()
+    else {
+      create_driver_catalog.value = []
+      driver_catalog_error.value = ''
+    }
     selected_id.value = entries.value[0]?.id ?? ''
     field_path.value = ''
     patch_json.value = 'null'
@@ -415,9 +472,11 @@ onMounted(load)
       <p v-else-if="message" class="notice">{{ message }}</p>
       <p v-if="loading" class="muted">Загрузка конфигурации…</p>
       <div v-if="!loading" class="config-layout">
+        <details class="config-collapse" open>
+          <summary>Поля конфигурации</summary>
         <section class="panel config-list">
           <div class="config-section-heading">
-            <h2>Поля конфигурации <span class="muted">({{ config_rows.length }})</span></h2>
+            <span class="muted">Записей: {{ config_rows.length }}</span>
             <button v-if="can_create_entry" class="btn btn-primary" type="button" @click="open_create_entry">＋ {{ section === 'devices' ? (device_kind === 'sensor' ? 'Добавить датчик вручную' : 'Добавить тахеометр вручную') : 'Добавить запись' }}</button>
           </div>
           <p v-if="!entries.length" class="muted">Записей пока нет. Создайте первую запись кнопкой выше.</p>
@@ -439,8 +498,11 @@ onMounted(load)
             </table>
           </div>
         </section>
-        <section v-if="selected" class="panel form config-editor">
-          <h2>Изменить поле</h2>
+        </details>
+        <details v-if="selected" class="config-collapse" open>
+          <summary>Изменить поле</summary>
+        <section class="panel form config-editor">
+          
           <label>
             <span class="field-label">Поле для изменения</span>
             <CompactSelect v-model="field_path" :options="field_options.map((field) => ({ value: field.path, label: `${field.label} · ${field.path}` }))"
@@ -462,6 +524,19 @@ onMounted(load)
             </div>
             <button class="btn" type="button" @click="editor_array.push('')">Добавить элемент</button>
           </div>
+          <label v-else-if="props.section === 'devices' && field_path === 'driver'">
+            <span class="field-label">Драйвер из реестра Field_Node</span>
+            <CompactSelect v-if="field_enum_options.length" v-model="editor_text" :options="field_enum_select_options"
+              placeholder="Выберите зарегистрированный драйвер" aria-label="Драйвер устройства" />
+            <select v-else disabled aria-label="Драйвер устройства">
+              <option>Каталог драйверов не загружен</option>
+            </select>
+            <small v-if="selected_patch_driver?.description" class="muted">{{ selected_patch_driver.description }}</small>
+            <small v-if="driver_catalog_error" class="notice notice-error">Каталог драйверов: {{ driver_catalog_error }}</small>
+            <small v-else-if="!available_patch_drivers.length" class="notice notice-error">
+              Нет доступных описаний драйверов этой категории. Проверьте образ Field_Node и каталог sensors.
+            </small>
+          </label>
           <label v-else-if="field_enum_options.length">
             <span class="field-label">Вариант</span>
             <CompactSelect v-model="editor_text" :options="field_enum_select_options" placeholder="Выберите вариант"
@@ -479,16 +554,34 @@ onMounted(load)
               <JsonTreeViewer :value="redact_secrets(selected_field_value)" />
             </div>
           </label>
-          <button class="btn btn-primary" :disabled="saving || loading || !field_path.trim() || !selected" @click="save">{{ saving ? 'Обновление…' : 'Обновить' }}</button>
+          <button class="btn btn-primary"
+            :disabled="saving || loading || !field_path.trim() || !selected
+              || (props.section === 'devices' && field_path === 'driver' && !available_patch_drivers.length)"
+            @click="save">{{ saving ? 'Обновление…' : 'Обновить' }}</button>
         </section>
-        <section v-if="creating" class="panel form config-create">
-          <div class="config-section-heading"><h2>Новая запись</h2><button class="btn" type="button" @click="creating = false">Отмена</button></div>
+        </details>
+        <details v-if="creating" class="config-collapse" open>
+          <summary>Новая запись</summary>
+        <section class="panel form config-create">
+          <div class="config-section-heading"><button class="btn" type="button" @click="creating = false">Отмена</button></div>
           <p class="muted">Создаётся новая запись целиком. Проверьте идентификатор, обязательные связи и параметры перед сохранением.</p>
           <label><span class="field-label">Идентификатор</span><input v-model="create_id" autocomplete="off" /></label>
           <label><span class="field-label">Название</span><input v-model="create_name" autocomplete="off" /></label>
           <template v-if="section === 'devices'">
             <label><span class="field-label">Тип прибора</span><CompactSelect v-model="create_device_kind" :options="[{value:'tps',label:'Тахеометр'},{value:'sensor',label:'Датчик'}]" /></label>
-            <label v-if="create_device_kind === 'sensor'"><span class="field-label">Драйвер</span><input v-model="create_driver" placeholder="Например, dh33" /></label>
+            <label class="wide">
+              <span class="field-label">Драйвер {{ create_device_kind === 'sensor' ? 'датчика' : 'тахеометра' }}</span>
+              <select v-model="create_driver" :disabled="create_drivers_loading || !available_create_drivers.length" required>
+                <option value="" disabled>{{ create_drivers_loading ? 'Загрузка каталога…' : 'Выберите драйвер Field_Node' }}</option>
+                <option v-for="driver in available_create_drivers" :key="driver.key" :value="driver.key">
+                  {{ driver.name }} · {{ driver.key }}
+                </option>
+              </select>
+              <small v-if="selected_create_driver?.description" class="muted">{{ selected_create_driver.description }}</small>
+              <small v-else-if="!create_drivers_loading && !available_create_drivers.length" class="notice notice-error">
+                {{ driver_catalog_error || 'В реестре Field_Node нет драйверов этой категории.' }}
+              </small>
+            </label>
             <label><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
@@ -510,6 +603,7 @@ onMounted(load)
           <p v-else class="muted">Будет создана новая точка для последующего обучения. Координаты можно задать позднее.</p>
           <button class="btn btn-primary" :disabled="saving || loading" @click="create_entry">{{ saving ? 'Создание…' : 'Создать запись' }}</button>
         </section>
+        </details>
       </div>
       <StationResultPanel v-if="output_result !== null" title="Ответ станции" :result="output_result" />
     </template>
@@ -518,6 +612,13 @@ onMounted(load)
 
 <style scoped>
 .config-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr); gap:14px; align-items:start; min-width:0; width:100%; max-width:100%; }
+.config-collapse { min-width:0; width:100%; max-width:100%; }
+.config-collapse > summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:10px; padding:12px 15px; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--text); font-weight:650; }
+.config-collapse > summary::-webkit-details-marker { display:none; }
+.config-collapse > summary::after { content:'＋'; margin-left:auto; color:var(--text-secondary); }
+.config-collapse[open] > summary { border-radius:12px 12px 0 0; border-bottom-color:transparent; }
+.config-collapse[open] > summary::after { content:'−'; }
+.config-collapse > .panel { border-radius:0 0 12px 12px; margin-top:0; }
 .config-layout > *, .config-editor, .config-create, .config-list { min-width:0; width:100%; max-width:100%; box-sizing:border-box; }
 .config-editor > label, .config-create > label, .config-editor .array-editor, .config-editor .json-preview { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; width:100%; max-width:100%; }
 .config-editor input, .config-editor textarea, .config-editor select, .config-editor .compact-select, .config-editor .compact-select-trigger, .config-create input, .config-create textarea, .config-create select, .config-create .compact-select, .config-create .compact-select-trigger { display:block; width:100%; min-width:0; max-width:100%; box-sizing:border-box; }

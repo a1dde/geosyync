@@ -194,6 +194,31 @@ describe('station screen', () => {
     wrapper.unmount()
   })
 
+  it('shows the System command output with formatted bytes and uptime', async () => {
+    mocks.run_station_command.mockResolvedValue({ ok: true, result: {
+      collected_at: '2026-12-11T08:00:00Z',
+      os: { name: 'Linux', kernel_release: '6.1', architecture: 'aarch64', hostname: 'geosync-node' },
+      runtime: { uptime_seconds: 93784, cpu_count: 4, load_average_1_5_15: [0.25, 0.5, 0.75] },
+      memory: { total_bytes: 1073741824, used_bytes: 536870912, available_bytes: 536870912 },
+      filesystem: { path: '/data', total_bytes: 8589934592, used_bytes: 6442450944, free_bytes: 2147483648 },
+    } })
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Система')!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Время работы: 01:02:03:04')
+    expect(wrapper.text()).toContain('Всего: 1 ГБ')
+    expect(wrapper.text()).toContain('Всего: 8 ГБ')
+    expect(wrapper.text()).not.toContain('1073741824')
+    expect(wrapper.text()).not.toContain('93784')
+    wrapper.unmount()
+  })
+
   it('keeps the confirmed cycle outcome visible if the follow-up refresh fails', async () => {
     mocks.run_station_cycle.mockResolvedValue({
       ok: true,

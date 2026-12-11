@@ -53,9 +53,8 @@ function value_type(value: unknown): string {
 <style scoped>
 .json-branch { min-width: 0; }
 .json-branch > summary { display:flex; align-items:center; gap:8px; min-height:34px; padding:6px 9px; border:1px solid var(--border); border-radius:8px; background:var(--surface-alt); cursor:pointer; list-style:none; }
-.json-branch > summary::-webkit-details-marker { display:none; }
-.json-branch > summary::before { content:'▸'; color:var(--text-secondary); transition:transform .15s ease; }
-.json-branch[open] > summary::before { transform:rotate(90deg); }
+.json-branch > summary { color:var(--text-secondary); }
+.json-branch > summary::after { margin-inline-start:auto; }
 .json-key { min-width:0; overflow-wrap:anywhere; font-weight:600; }
 .json-kind,.json-count { color:var(--text-secondary); font-size:11px; }
 .json-count { margin-left:auto; white-space:nowrap; }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import PageHeader from '@/components/page_header.vue'
-import JsonTreeViewer from '@/components/json_tree_viewer.vue'
+import SystemInfoPanel from '@/components/system_info_panel.vue'
 import {
   discover_local_stations, discover_station, read_station_status, read_station_system, save_station_connection,
   type DiscoveredStation, type StationConnection,
@@ -175,7 +175,7 @@ onMounted(async () => {
       </div>
       <details v-if="system" class="system-details" open>
         <summary>Системная информация</summary>
-        <JsonTreeViewer :value="system" />
+        <SystemInfoPanel :value="system" />
       </details>
     </section>
     <p v-if="error || station_session_error" class="notice notice-error" role="alert">{{ error || station_session_error }}</p>

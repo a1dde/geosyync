@@ -1021,7 +1021,9 @@ onMounted(async () => {
       </div>
 
       <aside v-if="!is_tps && edited_sensor" ref="device_panel" class="panel sensor-actions" tabindex="-1">
-        <h2>{{ edited_sensor.name }}</h2>
+        <details class="device-config-collapse" open>
+        <summary>Настройки датчика · {{ edited_sensor.name }}</summary>
+        <div class="device-config-content">
         <label class="wide">
           <span class="field-label">Подключение</span>
           <select v-model="sensor_draft.connection">
@@ -1059,9 +1061,13 @@ onMounted(async () => {
         <p v-if="catalogue_error" class="notice notice-error">{{ catalogue_error }}</p>
         <SensorReadings :key="edited_sensor.id" :sensor_id="edited_sensor.id" />
         <div class="actions"><button class="btn" :disabled="is_instrument_action_running || is_saving_sensor" @click="test_edited_sensor">Проверить связь</button><button class="btn btn-primary" :disabled="is_saving_sensor" @click="save_sensor_configuration">Сохранить</button><button class="btn" @click="close_editor">Отмена</button></div>
+        </div>
+        </details>
       </aside>
       <aside v-if="is_tps && selected_tps" ref="device_panel" class="panel station-actions" tabindex="-1">
-        <h2>{{ selected_tps.setup_pnt.name }}</h2>
+        <details class="device-config-collapse" open>
+        <summary>Настройки тахеометра · {{ selected_tps.setup_pnt.name }}</summary>
+        <div class="device-config-content">
         <dl class="station-context">
           <dt>Подключение</dt>
           <dd>{{ connection_names.get(selected_tps.connection) ?? '—' }}</dd>
@@ -1097,6 +1103,8 @@ onMounted(async () => {
         <p v-if="tps_connection_message" role="status" class="hint">{{ tps_connection_message }}</p>
         <p v-if="catalogue_error" class="notice notice-error">{{ catalogue_error }}</p>
         <div class="actions"><button class="btn" @click="selected_tps_id = null">Закрыть</button></div>
+        </div>
+        </details>
       </aside>
     </div>
     <div v-if="instrument_info" class="overlay" role="presentation" @click.self="instrument_info = null"><section class="dialog panel" role="dialog" aria-modal="true" aria-labelledby="info-title"><h2 id="info-title">Сведения о приборе</h2><p v-if="!instrument_info.ok" class="notice notice-error">Часть сведений не удалось прочитать.</p><table class="info-table"><tbody><tr v-for="field in instrument_info.fields.filter((item) => item.name !== 'Status LOC8')" :key="field.name"><th scope="row">{{ format_instrument_field_label(field.name) }}</th><td :class="{ muted: !field.verified }">{{ field.verified ? field.value : 'Нет данных' }}</td></tr></tbody></table><div class="actions"><button class="btn" @click="instrument_info = null">Закрыть</button></div></section></div>
@@ -1240,6 +1248,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.device-config-collapse > summary { cursor:pointer; font-weight:700; padding:4px 0 12px; margin-bottom:12px; border-bottom:1px solid var(--border); }
+.device-config-content { display:grid; gap:12px; min-width:0; }
+
 .status {
   margin-bottom: 16px;
   padding: 14px 16px;

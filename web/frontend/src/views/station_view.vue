@@ -42,6 +42,12 @@ import {
 import PageHeader from '@/components/page_header.vue'
 import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
+import {
+  normalize_system_info, format_system_bytes as format_bytes,
+  format_system_uptime as format_uptime, format_system_percent as format_percent,
+  format_system_load as format_load_average, format_system_timestamp,
+  format_system_info_summary,
+} from '@/domain/system_info'
 
 const connection = ref<StationConnection>({ base_url: '', token: '' })
 const discovery = ref<StationDiscovery | null>(null)
@@ -436,47 +442,6 @@ const config_field_help = computed(() => {
   return help[config_field.value] ?? 'Введите новое значение в формате JSON. Для строк используйте кавычки, для чисел — без кавычек.'
 })
 
-function format_bytes(value: unknown): string {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
-  const units = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ']
-  let size = value
-  let unit_index = 0
-  while (size >= 1024 && unit_index < units.length - 1) {
-    size /= 1024
-    unit_index += 1
-  }
-  return `${size.toLocaleString('ru-RU', { maximumFractionDigits: 1 })} ${units[unit_index]}`
-}
-
-function format_uptime(value: unknown): string {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
-  const total_seconds = Math.floor(value)
-  const days = Math.floor(total_seconds / 86400)
-  const hours = Math.floor((total_seconds % 86400) / 3600)
-  const minutes = Math.floor((total_seconds % 3600) / 60)
-  const seconds = total_seconds % 60
-  const pad = (part: number) => String(part).padStart(2, '0')
-  return `${pad(days)}:${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
-}
-
-function format_percent(part: unknown, total: unknown): string {
-  if (typeof part !== 'number' || typeof total !== 'number' ||
-      !Number.isFinite(part) || !Number.isFinite(total) || total <= 0 || part < 0) return '—'
-  return `${Math.min(100, (part / total) * 100).toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%`
-}
-
-function format_system_timestamp(value: unknown): string {
-  if (typeof value !== 'string') return '—'
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('ru-RU')
-}
-
-function format_load_average(value: unknown): string {
-  if (!Array.isArray(value) || value.length < 3 ||
-      value.slice(0, 3).some((item) => typeof item !== 'number' || !Number.isFinite(item))) return '—'
-  return value.slice(0, 3).map((item) => (item as number).toLocaleString('ru-RU', { maximumFractionDigits: 2 })).join(' / ')
-}
-
 function device_label(device_id: string | undefined): string {
   if (!device_id) return 'Не указано'
   const device = devices.value.find((candidate) => candidate.id === device_id)
@@ -646,7 +611,10 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     ])
     discovery.value = station_discovery
     status.value = station_status
-    system.value = station_system
+    system.value = normalize_system_info(station_system)
+    if (system.value) {
+      set_operation_result('Системная информация станции', format_system_info_summary(system.value), true)
+    }
     cycles.value = station_cycles
     ensure_cycle_schedule_drafts(station_cycles, refresh_schedule_drafts)
     devices.value = station_devices
@@ -816,7 +784,12 @@ async function run_command(action: StationCommandAction, payload: Record<string,
   try {
     const response = await run_station_command(connection.value, action, payload)
     const result = unwrap_result(response)
-    if (action === 'logs' && typeof result === 'object' && result !== null && Array.isArray((result as Record<string, unknown>).lines)) {
+    if (action === 'system_info') {
+      const normalized = normalize_system_info(result)
+      if (!normalized) throw new Error('Станция вернула некорректную системную информацию.')
+      system.value = normalized
+      set_operation_result(title, format_system_info_summary(normalized), true)
+    } else if (action === 'logs' && typeof result === 'object' && result !== null && Array.isArray((result as Record<string, unknown>).lines)) {
       set_operation_result(title, ((result as Record<string, unknown>).lines as unknown[]).join('\n'), true)
     } else {
       set_operation_result(title, result, console_output)

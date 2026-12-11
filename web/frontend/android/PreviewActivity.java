@@ -507,7 +507,9 @@ public final class PreviewActivity extends Activity {
                 || "/config/station".equals(api_route)
                 || "/config/connection".equals(api_route)
                 || "/config/wifi".equals(api_route)
-                || "/devices/discovered".equals(api_route));
+                || "/devices/discovered".equals(api_route)
+                || "/sensors/drivers".equals(api_route)
+                || "/devices/drivers".equals(api_route));
         boolean allowed_write = "POST".equals(method)
             && (is_cycle_run_path(api_route) || is_tps_operation_path(api_route)
                 || ("/command".equals(api_route) && is_allowed_station_command(body)));
