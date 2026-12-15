@@ -133,9 +133,10 @@ function new_resection_row(): ResectionRow {
   return { id: `resection-${Math.random().toString(36).slice(2)}`, event_id: '', northing: '', easting: '', height: '', instrument_height_m: '', reflector_height_m: '0' }
 }
 
-function finite_input(value: string, label: string): number {
-  const parsed = Number(value)
-  if (!value.trim() || !Number.isFinite(parsed)) throw new Error(`Проверьте поле «${label}».`)
+function finite_input(value: unknown, label: string): number {
+  const normalized = typeof value === 'string' ? value.trim() : String(value ?? '').trim()
+  const parsed = Number(normalized)
+  if (!normalized || !Number.isFinite(parsed)) throw new Error(`Проверьте поле «${label}».`)
   return parsed
 }
 
@@ -612,9 +613,6 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     discovery.value = station_discovery
     status.value = station_status
     system.value = normalize_system_info(station_system)
-    if (system.value) {
-      set_operation_result('Системная информация станции', format_system_info_summary(system.value), true)
-    }
     cycles.value = station_cycles
     ensure_cycle_schedule_drafts(station_cycles, refresh_schedule_drafts)
     devices.value = station_devices

@@ -488,6 +488,9 @@ async function _read_response<T>(status: number, response_body: string, secret =
     throw new StationApiError(status, 'Станция вернула ответ не в формате JSON.')
   }
   if (status < 200 || status >= 300) {
+    if (status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('geosync:station-unauthorized'))
+    }
     const detail = typeof payload === 'object' && payload !== null
       && 'detail' in payload && typeof payload.detail === 'string'
       ? payload.detail

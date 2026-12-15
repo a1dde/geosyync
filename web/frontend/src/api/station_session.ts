@@ -15,6 +15,10 @@ export const station_session_loading = ref(false)
 
 let restore_promise: Promise<boolean> | null = null
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('geosync:station-unauthorized', deactivate_station_session)
+}
+
 export function activate_station_session(connection: StationConnection, name = ''): void {
   station_connection.value = { ...connection }
   station_name.value = name

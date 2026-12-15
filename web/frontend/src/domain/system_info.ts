@@ -50,6 +50,10 @@ export function normalize_system_info(value: unknown): SystemInfoRecord | null {
   const runtime: SystemInfoRecord = { ...runtime_source }
   const uptime = finite_number(first_defined(runtime_source, ['uptime_seconds', 'uptime_sec', 'uptime_s', 'uptime']))
   if (uptime !== null) runtime.uptime_seconds = uptime
+  const cpu_count = finite_number(first_defined(runtime_source, ['cpu_count', 'cpu_count_total', 'cpus']))
+  if (cpu_count !== null) runtime.cpu_count = cpu_count
+  const process_id = finite_number(first_defined(runtime_source, ['pid', 'process_id']))
+  if (process_id !== null) runtime.pid = process_id
 
   const memory: SystemInfoRecord = { ...memory_source }
   const memory_total = finite_number(first_defined(memory_source, ['total_bytes', 'memory_total_bytes', 'total']))

@@ -336,7 +336,9 @@ describe('station API client', () => {
   })
 
   it('sends Learn and Measure single through authenticated station HTTP routes', async () => {
-    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true } }))
+    const fetch_mock = vi.fn().mockImplementation(async () =>
+      respond({ ok: true, result: { ok: true } }),
+    )
     vi.stubGlobal('fetch', fetch_mock)
 
     await learn_station_point(SAME_ORIGIN_CONNECTION, 'tps-01', {

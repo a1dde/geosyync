@@ -66,6 +66,16 @@ function field_of(wrapper: ReturnType<typeof mount>, label: string) {
   return found
 }
 
+async function choose_compact_option(wrapper: ReturnType<typeof mount>, trigger_label: string, option_text: string): Promise<void> {
+  await wrapper.get(`[aria-label="${trigger_label}"]`).trigger('click')
+  await flushPromises()
+  const option = Array.from(document.querySelectorAll<HTMLElement>('.compact-select-option'))
+    .find((item) => item.textContent?.includes(option_text))
+  if (!option) throw new Error(`Compact option not found: ${option_text}`)
+  option.click()
+  await flushPromises()
+}
+
 async function submit(wrapper: ReturnType<typeof mount>) {
   await wrapper.find('form').trigger('submit')
   await Promise.resolve()
@@ -243,7 +253,7 @@ describe('sensor editor', () => {
     })
 
     await field_of(wrapper, 'Название').find('input').setValue('Piezometer')
-    await wrapper.get('.sensor-type li button').trigger('click')
+    await choose_compact_option(wrapper, 'Драйвер датчика', 'Campbell piezometer')
     expect(wrapper.text()).toContain('Давление · kPa, Температура · C')
     await field_of(wrapper, 'Пункт').find('select').setValue('12')
     await field_of(wrapper, 'Подключение прибора').find('select').setValue('5')
@@ -281,7 +291,7 @@ describe('sensor editor', () => {
       },
     })
     await field_of(wrapper, 'Название').get('input').setValue('Piezometer')
-    await wrapper.get('.sensor-type li button').trigger('click')
+    await choose_compact_option(wrapper, 'Драйвер датчика', 'Campbell piezometer')
     await field_of(wrapper, 'Пункт').get('select').setValue('12')
     expect(field_of(wrapper, 'Скорость обмена').get('input').element.value).toBe('19200')
     await field_of(wrapper, 'Порт').get('input').setValue('COM7')

@@ -63,7 +63,7 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
     const create_connection = vi.spyOn(api, 'create_connection').mockResolvedValue({
       id: 21, name: 'Новый порт', config_json: { kind: 'tps' },
     } as never)
-    await click('Добавить с новым подключением')
+    await click('Добавить вручную · новое подключение')
     const editor = wrapper.get('[aria-label="Настройки подключения"]')
     await editor.findAll('input')[0]!.setValue('Новый порт')
     await editor.findAll('input')[1]!.setValue('COM3')
@@ -156,7 +156,7 @@ it.each(['backsight', 'azimuth', 'free_station'])('measures and applies %s orien
       ...setup, pts_id: 2, northing: 2, easting: 2, height: 0, zerodir: null, setup_pnt: { name: 'P2' },
     }] as never)
     await click('Сохранить положение')
-    expect(wrapper.get('.station-actions h2').text()).toBe('P2')
+    expect(wrapper.get('.station-actions summary').text()).toBe('Настройки тахеометра · P2')
     expect(wrapper.get('.station-context').text()).toContain('Требуется')
     expect(save).toHaveBeenLastCalledWith(5, {
       hi: 1.5, pts_id: 2, northing: 2, easting: 2, height: 0,

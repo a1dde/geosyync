@@ -208,6 +208,7 @@ describe('station screen', () => {
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
+    await wrapper.findAll('button').find((button) => button.text() === 'Конфигурация и данные')!.trigger('click')
     await wrapper.findAll('button').find((button) => button.text() === 'Система')!.trigger('click')
     await flushPromises()
 
