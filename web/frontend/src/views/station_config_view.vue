@@ -7,7 +7,8 @@ import StationResultPanel from '@/components/station_result_panel.vue'
 import CompactSelect from '@/components/compact_select.vue'
 import {
   create_station_config_entry, create_station_device_config, patch_station_config,
-  read_station_config_section, read_station_device_drivers,
+  delete_station_config_entry, reset_station_config,
+  read_station_config_section, read_station_config_schema, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
 }>(), { device_kind: undefined })
 
 const raw = ref<unknown>(null)
+const config_schema = ref<Record<string, any> | null>(null)
 const selected_id = ref('')
 const field_path = ref('')
 const patch_json = ref('null')
@@ -98,7 +100,7 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
   ].map(([path, label]) => ({ path, label })),
   points: [
     ['numeric_id', 'Числовой идентификатор'], ['name', 'Название'], ['northing', 'Северная координата'],
-    ['easting', 'Восточная координата'], ['height', 'Высота'], ['reflector_height_m', 'Высота отражателя, м'],
+    ['easting', 'Восточная координата'], ['height', 'Высота'], ['reflector_height_m', 'Высота отражателя, м'], ['targetHeight', 'Целевая высота, м'],
     ['lens_shift_mm', 'Смещение призмы, мм'], ['learn_only', 'Только ручное обучение'],
     ['scan_hz_rad', 'Горизонтальный угол наведения, рад'], ['scan_v_rad', 'Вертикальный угол наведения, рад'],
     ['learned_at', 'Время обучения'], ['learned_faces', 'Данные обучения по кругам'],
@@ -117,9 +119,22 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['schedule.end_date', 'Дата окончания'],
   ].map(([path, label]) => ({ path, label })),
 }
-const field_options = computed(() => FIELD_OPTIONS[props.section])
+const schema_model_key = computed(() => props.section === 'points' ? 'point' : props.section === 'cycles' ? 'cycle' : props.section === 'setups' ? 'setup' : '')
+const schema_properties = computed<Record<string, any>>(() => {
+  const model_key = schema_model_key.value
+  const model = model_key ? config_schema.value?.[model_key] : null
+  return model?.properties && typeof model.properties === 'object' ? model.properties : {}
+})
+const field_options = computed(() => {
+  const known = FIELD_OPTIONS[props.section]
+  const known_paths = new Set(known.map((field) => field.path))
+  const dynamic = Object.entries(schema_properties.value)
+    .filter(([path, schema]) => !known_paths.has(path) && schema?.editable !== false && !schema?.alias_of)
+    .map(([path, schema]) => ({ path, label: String(schema?.description || path.replaceAll('_', ' ')) }))
+  return [...known, ...dynamic]
+})
 const entry_select_options = computed(() => entries.value.map((entry) => ({ value: entry.id, label: `${entry.label} · ${entry.id}` })))
-const field_labels = computed(() => new Map(FIELD_OPTIONS[props.section].map((field) => [field.path, field.label])))
+const field_labels = computed(() => new Map(field_options.value.map((field) => [field.path, field.label])))
 const config_rows = computed<ConfigRow[]>(() => {
   if (!selected.value) return []
   const rows: ConfigRow[] = []
@@ -193,11 +208,22 @@ function read_path(record: Record<string, unknown>, path: string): unknown {
 }
 const selected_field_value = computed(() => selected.value && field_path.value
   ? read_path(selected.value.value, field_path.value) : undefined)
+const selected_field_schema = computed(() => {
+  const parts = field_path.value.split('.')
+  let value: any = schema_properties.value
+  for (const part of parts) value = value?.[part]?.properties ?? value?.[part]
+  return value && typeof value === 'object' ? value : null
+})
+const schema_type = computed(() => {
+  const type = selected_field_schema.value?.type
+  return Array.isArray(type) ? type.find((item: string) => item !== 'null') : type
+})
 const field_is_array = computed(() => ['point_ids', 'sensor_ids'].includes(field_path.value)
+  || schema_type.value === 'array'
   || (Array.isArray(selected_field_value.value)
     && selected_field_value.value.every((item) => typeof item === 'string')))
-const field_is_boolean = computed(() => typeof selected_field_value.value === 'boolean')
-const field_is_number = computed(() => typeof selected_field_value.value === 'number')
+const field_is_boolean = computed(() => typeof selected_field_value.value === 'boolean' || schema_type.value === 'boolean')
+const field_is_number = computed(() => typeof selected_field_value.value === 'number' || ['number', 'integer'].includes(schema_type.value))
 const field_is_secret = computed(() => is_secret_field(field_path.value.split('.').at(-1) ?? ''))
 const enum_options: Record<string, { value: string; label: string }[]> = {
   face_mode: [
@@ -327,7 +353,7 @@ async function create_entry(): Promise<void> {
         face_mode: 'per_point_two_face', setup_id: '', schedule: { enabled: false } }
     } else if (props.section === 'points') {
       entry = { id: create_id.value.trim(), numeric_id: Math.max(0, ...entries.value.map((item) => Number(item.value.numeric_id) || 0)) + 1,
-        name: create_name.value.trim(), learn_only: true, reflector_height_m: 0, lens_shift_mm: 0 }
+        name: create_name.value.trim(), learn_only: true, reflector_height_m: 0, targetHeight: 0, lens_shift_mm: 0 }
     } else {
       const northing = Number(create_northing.value), easting = Number(create_easting.value), height = Number(create_height.value)
       if (![northing, easting, height].every(Number.isFinite)) throw new Error('Координаты должны быть числами.')
@@ -359,13 +385,92 @@ async function create_entry(): Promise<void> {
   } finally { saving.value = false }
 }
 
+async function delete_entry(): Promise<void> {
+  if (!selected.value || !selected.value.id || saving.value) return
+  if (!['points', 'cycles', 'setups'].includes(props.section)) return
+  const section = props.section as 'points' | 'cycles' | 'setups'
+  const id = selected.value.id
+  let impact = ''
+  try {
+    if (section === 'points') {
+      const [cycles_raw, setups_raw] = await Promise.all([
+        read_station_config_section(station_connection.value, 'cycles'),
+        read_station_config_section(station_connection.value, 'setups'),
+      ])
+      const cycles = Array.isArray(cycles_raw) ? cycles_raw as Record<string, unknown>[] : []
+      const setups = setups_raw && typeof setups_raw === 'object' ? setups_raw as Record<string, Record<string, unknown>> : {}
+      const affected_cycles = cycles.filter((cycle) => Array.isArray(cycle.point_ids) && cycle.point_ids.map(String).includes(id))
+      const affected_setups = Object.entries(setups).filter(([, setup]) => Array.isArray(setup.point_ids) && setup.point_ids.map(String).includes(id))
+      if (affected_cycles.length || affected_setups.length) {
+        impact = `
+
+Связанные объекты:
+Циклы: ${affected_cycles.map((item) => String(item.name ?? item.id)).join(', ') || 'нет'}
+Setup: ${affected_setups.map(([key]) => key).join(', ') || 'нет'}
+Циклы, в которых не останется точек, будут удалены.`
+      }
+    } else if (section === 'setups') {
+      const cycles_raw = await read_station_config_section(station_connection.value, 'cycles')
+      const cycles = Array.isArray(cycles_raw) ? cycles_raw as Record<string, unknown>[] : []
+      const affected = cycles.filter((cycle) => String(cycle.setup_id ?? '') === id)
+      if (affected.length) impact = `
+
+Ссылки на Setup будут очищены в циклах: ${affected.map((item) => String(item.name ?? item.id)).join(', ')}.`
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось проверить связанные конфигурации.'
+    return
+  }
+  if (!window.confirm(`Удалить ${section}: ${selected.value.label} (${id})?${impact}
+
+Операция изменит конфигурацию станции.`)) return
+  saving.value = true; error.value = ''; message.value = ''
+  try {
+    const result = await delete_station_config_entry(station_connection.value, section, id)
+    output_result.value = redact_secrets(result)
+    publish_station_output(`DELETE config/${section}/${id}`, output_result.value)
+    await load()
+    message.value = 'Запись удалена. Связанные конфигурации обновлены.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось удалить запись.'
+  } finally { saving.value = false }
+}
+
+async function reset_section(section: 'points' | 'cycles' | 'setups' | 'all'): Promise<void> {
+  if (saving.value) return
+  const label = section === 'all' ? 'Points, Cycles и Setups' : section
+  const detail = section === 'all'
+    ? 'Все три раздела будут заменены независимыми пустыми шаблонами.'
+    : `Раздел ${section} будет восстановлен из шаблона. Связанные ссылки будут очищены, а несовместимые циклы удалены.`
+  if (!window.confirm(`Выполнить сброс ${label}?
+
+${detail}
+
+Существующие пользовательские настройки будут потеряны.`)) return
+  saving.value = true; error.value = ''; message.value = ''
+  try {
+    const result = await reset_station_config(station_connection.value, section)
+    output_result.value = redact_secrets(result)
+    publish_station_output(`POST config/reset/${section}`, output_result.value)
+    await load()
+    message.value = `Сброс ${label} выполнен. Конфигурация повторно загружена.`
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось выполнить сброс конфигурации.'
+  } finally { saving.value = false }
+}
+
 async function load(): Promise<void> {
   if (!station_connected.value) return
   loading.value = true
   error.value = ''
   message.value = ''
   try {
-    raw.value = await read_station_config_section(station_connection.value, props.section)
+    const [section_value, schema_value] = await Promise.all([
+      read_station_config_section(station_connection.value, props.section),
+      read_station_config_schema(station_connection.value).catch(() => null),
+    ])
+    raw.value = section_value
+    config_schema.value = schema_value
     if (props.section === 'devices') await load_driver_catalog()
     else {
       create_driver_catalog.value = []
@@ -477,7 +582,12 @@ onMounted(load)
         <section class="panel config-list">
           <div class="config-section-heading">
             <span class="muted">Записей: {{ config_rows.length }}</span>
-            <button v-if="can_create_entry" class="btn btn-primary" type="button" @click="open_create_entry">＋ {{ section === 'devices' ? (device_kind === 'sensor' ? 'Добавить датчик вручную' : 'Добавить тахеометр вручную') : 'Добавить запись' }}</button>
+            <div class="config-actions">
+              <button v-if="can_create_entry" class="btn btn-primary" type="button" @click="open_create_entry">＋ {{ section === 'devices' ? (device_kind === 'sensor' ? 'Добавить датчик вручную' : 'Добавить тахеометр вручную') : 'Добавить запись' }}</button>
+              <button v-if="['points','cycles','setups'].includes(section) && selected" class="btn" type="button" :disabled="saving" @click="delete_entry">Удалить запись</button>
+              <button v-if="['points','cycles','setups'].includes(section)" class="btn" type="button" :disabled="saving" @click="reset_section(section as 'points' | 'cycles' | 'setups')">Сбросить раздел</button>
+              <button v-if="['points','cycles','setups'].includes(section)" class="btn" type="button" :disabled="saving" @click="reset_section('all')">Полный сброс</button>
+            </div>
           </div>
           <p v-if="!entries.length" class="muted">Записей пока нет. Создайте первую запись кнопкой выше.</p>
           <label v-if="is_collection && entries.length">
@@ -628,6 +738,7 @@ onMounted(load)
 .config-editor .array-item { display:flex; min-width:0; max-width:100%; }
 .config-editor .array-item input { flex:1 1 0; width:1%; }
 .config-list h2, .config-editor h2, .config-create h2 { margin-bottom:12px; }
+.config-actions { display:flex; flex-wrap:wrap; gap:7px; }
 .config-section-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; }
 .config-section-heading h2 { margin:0; }
 .config-table-wrap { max-height:560px; overflow:auto; margin-top:12px; border:1px solid var(--border); border-radius:var(--radius); }

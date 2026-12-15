@@ -2,9 +2,9 @@ export type StationConfigSection = 'station' | 'connection' | 'wifi' | 'devices'
 
 export type StationCommandAction =
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
-  | 'get_config_section' | 'get_device_config' | 'recent_data'
+  | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
   | 'patch_config' | 'update_config_section' | 'update_device_config'
-  | 'delete_measurements' | 'clear_logs'
+  | 'delete_measurements' | 'clear_logs' | 'delete_config_entry' | 'reset_config'
 
 export type StationConnection = {
   base_url: string
@@ -343,6 +343,7 @@ function _is_cycle_run_response(response: unknown): response is StationCycleRunR
 }
 
 function _is_station_route(method: string, path: string, body?: unknown): boolean {
+  const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
   if (method === 'GET') {
     const config_section = new RegExp(`^${STATION_API_PREFIX}/config/(station|connection|wifi|devices|points|setups|cycles)$`)
     const recent_data = new RegExp(`^${STATION_API_PREFIX}/data/recent\\?limit=\\d+(?:&kind=(?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2})+)?$`)
@@ -350,15 +351,21 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       `${STATION_API_PREFIX}/discovery`, `${STATION_API_PREFIX}/status`,
       `${STATION_API_PREFIX}/system`, `${STATION_API_PREFIX}/devices/discovered`,
       `${STATION_API_PREFIX}/sensors/drivers`, `${STATION_API_PREFIX}/devices/drivers`,
-    ].includes(path) || config_section.test(path) || recent_data.test(path)
+      `${STATION_API_PREFIX}/config/schema`,
+    ].includes(path) || config_section.test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/(?:points|cycles|setups)/${encoded_id}/references$`).test(path)
+      || recent_data.test(path)
   }
-  const encoded_id = '(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
   if (method === 'PATCH') {
     return new RegExp(`^${STATION_API_PREFIX}/config/(?:station|connection|wifi|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|setups|cycles)/${encoded_id}$`).test(path)
   }
+  if (method === 'DELETE') {
+    return new RegExp(`^${STATION_API_PREFIX}/config/(?:points|cycles|setups)/${encoded_id}$`).test(path)
+  }
   if (method === 'POST') {
     return new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
@@ -371,12 +378,15 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
 function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   const read_actions = new Set([
     'status', 'system_info', 'devices', 'cycles', 'connection', 'queue', 'logs', 'get_config',
-    'get_config_section', 'get_device_config', 'recent_data',
+    'get_config_section', 'get_config_schema', 'get_config_references', 'get_device_config', 'recent_data',
   ])
   if (typeof body.action !== 'string') return false
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
   if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
+  if (body.action === 'delete_config_entry') return ['points','cycles','setups'].includes(String(body.payload.section))
+    && typeof body.payload.item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.item_id)
+  if (body.action === 'reset_config') return ['points','cycles','setups','all'].includes(String(body.payload.section))
   if (body.action === 'patch_config') {
     const section = body.payload.section
     const item_id = body.payload.item_id
@@ -491,7 +501,7 @@ async function _read_response<T>(status: number, response_body: string, secret =
 export async function station_request<T>(
   connection: StationConnection,
   path: string,
-  options: { method?: 'GET' | 'POST' | 'PATCH'; body?: unknown } = {},
+  options: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown } = {},
 ): Promise<T> {
   _require_bearer_token(connection)
   const root_url = _normalize_base_url(connection.base_url)
@@ -798,6 +808,10 @@ export async function read_station_recent_data(
 }
 
 
+export async function read_station_config_schema(connection: StationConnection): Promise<Record<string, any>> {
+  return station_request<Record<string, any>>(connection, `${STATION_API_PREFIX}/config/schema`)
+}
+
 export async function read_station_config_section(
   connection: StationConnection, section: StationConfigSection,
 ): Promise<unknown> {
@@ -852,6 +866,30 @@ export async function create_station_config_entry(
   return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`, {
     method: 'POST', body: entry,
   })
+}
+
+export async function delete_station_config_entry(
+  connection: StationConnection,
+  section: Extract<StationConfigSection, 'points' | 'cycles' | 'setups'>,
+  item_id: string,
+): Promise<unknown> {
+  const safe_id = String(item_id).trim()
+  if (!safe_id) throw new Error('Не указан идентификатор конфигурации.')
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'delete_config_entry', { section, item_id: safe_id })
+  }
+  return station_request<unknown>(connection,
+    `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}`,
+    { method: 'DELETE' })
+}
+
+export async function reset_station_config(
+  connection: StationConnection,
+  section: 'points' | 'cycles' | 'setups' | 'all',
+): Promise<unknown> {
+  if (window.GeosyncStationBridge) return run_station_command(connection, 'reset_config', { section })
+  return station_request<unknown>(connection,
+    `${STATION_API_PREFIX}/config/reset/${encodeURIComponent(section)}`, { method: 'POST', body: {} })
 }
 
 export async function delete_station_measurements(connection: StationConnection): Promise<unknown> {

@@ -507,16 +507,21 @@ public final class PreviewActivity extends Activity {
                 || "/config/station".equals(api_route)
                 || "/config/connection".equals(api_route)
                 || "/config/wifi".equals(api_route)
+                || "/config/schema".equals(api_route)
+                || api_route.matches("/config/(points|cycles|setups)/[A-Za-z0-9._~-]{1,128}/references")
                 || "/devices/discovered".equals(api_route)
                 || "/sensors/drivers".equals(api_route)
                 || "/devices/drivers".equals(api_route));
         boolean allowed_write = "POST".equals(method)
             && (is_cycle_run_path(api_route) || is_tps_operation_path(api_route)
+                || api_route.matches("/config/reset/(points|cycles|setups|all)")
                 || ("/command".equals(api_route) && is_allowed_station_command(body)));
+        boolean allowed_delete = "DELETE".equals(method)
+            && api_route.matches("/config/(points|cycles|setups)/[A-Za-z0-9._~-]{1,128}");
         boolean allowed_patch = "PATCH".equals(method)
             && (api_route.matches("/config/(station|connection|wifi|setups)")
                 || api_route.matches("/config/(devices|points|setups|cycles)/[A-Za-z0-9._~-]{1,128}"));
-        if (!allowed_get && !allowed_write && !allowed_patch) {
+        if (!allowed_get && !allowed_write && !allowed_patch && !allowed_delete) {
             throw new IOException("Маршрут или метод запроса к станции не разрешён.");
         }
         if (body != null && body.length() > 65536) {
@@ -536,10 +541,21 @@ public final class PreviewActivity extends Activity {
                     || "devices".equals(action) || "cycles".equals(action)
                     || "connection".equals(action) || "queue".equals(action)
                     || "logs".equals(action) || "get_config".equals(action)
-                    || "get_config_section".equals(action) || "get_device_config".equals(action)
+                    || "get_config_section".equals(action) || "get_config_schema".equals(action)
+                    || "get_config_references".equals(action) || "get_device_config".equals(action)
                     || "recent_data".equals(action)) return true;
             if ("delete_measurements".equals(action) || "clear_logs".equals(action)) {
                 return payload.length() == 0;
+            }
+            if ("delete_config_entry".equals(action)) {
+                String section = payload.optString("section", "");
+                String itemId = payload.optString("item_id", "");
+                return ("points".equals(section) || "cycles".equals(section) || "setups".equals(section))
+                    && itemId.matches("[A-Za-z0-9._~-]{1,128}") && !".".equals(itemId) && !"..".equals(itemId);
+            }
+            if ("reset_config".equals(action)) {
+                String section = payload.optString("section", "");
+                return "points".equals(section) || "cycles".equals(section) || "setups".equals(section) || "all".equals(section);
             }
             if ("patch_config".equals(action)) {
                 String section = payload.optString("section", "");
