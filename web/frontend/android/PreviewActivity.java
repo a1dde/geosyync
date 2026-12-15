@@ -42,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 public final class PreviewActivity extends Activity {
@@ -228,7 +229,7 @@ public final class PreviewActivity extends Activity {
                 } catch (Exception error) {
                     String detail = error.getMessage() == null ? "Не удалось начать скачивание." : error.getMessage();
                     if (token != null && !token.isEmpty()) detail = detail.replace(token, "[REDACTED]");
-                    send_response(request_id, 400, new JSONObject().put("detail", detail).toString());
+                    send_response(request_id, 400, json_detail(detail));
                 }
             });
         }
@@ -263,8 +264,9 @@ public final class PreviewActivity extends Activity {
                     result.put("local_uri", local_uri == null ? "" : local_uri);
                     send_response(request_id, 200, result.toString());
                 } catch (Exception error) {
-                    send_response(request_id, 500, new JSONObject()
-                        .put("detail", error.getMessage() == null ? "Не удалось проверить загрузку." : error.getMessage()).toString());
+                    String detail = error.getMessage() == null
+                        ? "Не удалось проверить загрузку." : error.getMessage();
+                    send_response(request_id, 500, json_detail(detail));
                 }
             });
         }
@@ -469,6 +471,14 @@ public final class PreviewActivity extends Activity {
                     + JSONObject.quote(request_id) + "," + status + ","
                     + JSONObject.quote(body) + ");",
                 null));
+        }
+
+        private String json_detail(String detail) {
+            try {
+                return new JSONObject().put("detail", detail).toString();
+            } catch (JSONException error) {
+                return "{\"detail\":\"Не удалось сформировать ответ.\"}";
+            }
         }
     }
 

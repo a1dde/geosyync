@@ -49,3 +49,54 @@ Follow strict `snake_case` for all files and folders:
 - Use `pathlib.Path` instead of `os.path` for file paths (name variables `*_path`, e.g., `config_path`).
 - Always include type hints for function arguments and return values.
 - If `ruff` is installed, run `ruff check --fix . && ruff format .` before finishing.
+
+## Testing Policy
+
+Use the smallest test set that protects the frontend and station integration. Do
+not add broad snapshot suites, a browser automation framework, or mutation
+testing by default.
+
+### Required for Pull Requests
+
+- **TypeScript typecheck:** `npm run typecheck`
+- **Unit tests:** Vitest tests for pure domain logic, formatters, parsers,
+  validation, access mode, and state transitions.
+- **Component tests:** Vue Test Utils tests for rendering, navigation, editor
+  controls, confirmation dialogs, loading/error/empty states, and shared
+  station session behavior.
+- **Integration tests:** Vitest tests with mocked `fetch`/Android bridge for
+  the station client, session lifecycle, route-to-session behavior, and
+  browser/bridge error handling.
+- **API contract tests:** mocked station HTTP responses that verify method,
+  URL, Bearer authorization, allowlisted routes/actions, response envelopes,
+  and secret redaction.
+- **Production build:** `npm run build`
+- **Android build:** run `android/build_apk.ps1` for Android-related changes,
+  bridge changes, and releases.
+
+Run frontend commands from `web/frontend`.
+
+### Opt-In Testing
+
+- The TPS simulator test in `tests/test_tps_simulator_e2e.ts` is opt-in. It
+  requires `TPS_E2E_TOKEN` and a reachable simulator/station. It must not run
+  as a required PR gate.
+- Browser-level Playwright E2E is not required until the project adds an
+  explicit browser test harness and stable fixture station. When added, cover
+  only critical flows: authentication, session navigation, configuration
+  editing, operation cancellation, and data/export behavior.
+- System tests require real Field_Node hardware or a dedicated station testbed.
+  Check mDNS, Android bridge, real instruments, network interruption, reload,
+  and export/recovery behavior only in hardware or release validation.
+- Mutation testing is not a required PR gate. Use it selectively for the
+  station authorization allowlist, identifier validation, response parsing,
+  and configuration PATCH generation; run it before releases or periodically,
+  not for every commit.
+
+### Test Boundaries
+
+- Do not make live station commands, destructive station operations, or real
+  instrument movements part of the default Vitest suite.
+- Do not snapshot every Vue component.
+- Add a test for a new behavior or regression only when it protects a distinct
+  decision or failure mode.
