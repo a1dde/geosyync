@@ -32,6 +32,17 @@ const result = ref<unknown>(null)
 const result_title = ref('Результат операции')
 const tps_devices = computed(() => devices.value.filter((item) => ['tps','leica','total_station'].includes(item.kind.toLowerCase())))
 const enabled_cycles = computed(() => cycles.value.filter((item) => item.enabled))
+const selected_point = computed(() => points.value.find((item) => item.id === point_id.value))
+function face_status(face: 'face_i' | 'face_ii'): { scan: string; learned: boolean } {
+  const scans = selected_point.value?.scan_faces as Record<string, { status?: string }> | undefined
+  const learned = selected_point.value?.learned_faces as Record<string, { hz_rad?: number | null; v_rad?: number | null }> | undefined
+  const face_learned = learned?.[face]
+  return {
+    scan: scans?.[face]?.status ?? 'never',
+    learned: typeof face_learned?.hz_rad === 'number' && Number.isFinite(face_learned.hz_rad)
+      && typeof face_learned?.v_rad === 'number' && Number.isFinite(face_learned.v_rad),
+  }
+}
 const can_submit = computed(() => station_connected.value && !busy.value
   && (mode.value === 'cycle'
     ? !!cycle_id.value
@@ -135,6 +146,12 @@ onMounted(load)
             </label>
             <label class="check-field"><input v-model="use_atr" type="checkbox" /> Использовать ATR</label>
           </div>
+          <div v-if="selected_point" class="face-state" aria-live="polite">
+            <strong>Состояние наведения · {{ selected_point.name || selected_point.id }}</strong>
+            <span>Face I: Scan — {{ face_status('face_i').scan }} · Learned — {{ face_status('face_i').learned ? 'есть' : 'нет' }}</span>
+            <span>Face II: Scan — {{ face_status('face_ii').scan }} · Learned — {{ face_status('face_ii').learned ? 'есть' : 'нет' }}</span>
+            <small>При ошибке последнего Scan используется Learned соответствующего круга. Если оба источника отсутствуют, измерение не начнётся.</small>
+          </div>
           <div v-if="mode === 'learn'" class="form-grid learn-extra">
             <label><span class="field-label">Имя нового пункта (необязательно)</span><input v-model="point_name" /></label>
             <label><span class="field-label">Числовой ID (необязательно)</span><input v-model="numeric_id" type="number" min="1" /></label>
@@ -159,7 +176,7 @@ onMounted(load)
 .operation-config-collapse[open] > summary { border-radius:12px 12px 0 0; }
 .operation-config-collapse[open] > .operation-form { border-radius:0 0 12px 12px; margin-top:0; }
 .operation-form { display:grid; gap:14px; max-width:820px; }
-.learn-extra { padding-top:12px; border-top:1px solid var(--border); }
+.face-state { display:grid; gap:4px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-size:13px; }\n.face-state small { color:var(--muted); }\n.learn-extra { padding-top:12px; border-top:1px solid var(--border); }
 .check-field { display:flex; align-items:center; gap:8px; align-self:end; min-height:40px; }
 @media(max-width:600px) { .operation-modes { display:grid; grid-template-columns:1fr; } }
 </style>

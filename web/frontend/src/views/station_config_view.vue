@@ -26,6 +26,7 @@ const raw = ref<unknown>(null)
 const config_schema = ref<Record<string, any> | null>(null)
 const selected_id = ref('')
 const field_path = ref('')
+const pending_patch = ref<Record<string, unknown>>({})
 const patch_json = ref('null')
 const editor_text = ref('')
 const editor_array = ref<string[]>([])
@@ -35,6 +36,9 @@ const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
 const message = ref('')
+const delete_dialog_open = ref(false)
+const delete_setup_choice = ref(false)
+const delete_target = ref<{ section: 'devices' | 'points' | 'cycles' | 'setups'; id: string } | null>(null)
 const creating = ref(false)
 const create_id = ref('')
 const create_name = ref('')
@@ -86,7 +90,7 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['address', 'IP-адрес / маска'], ['channel', 'Канал'], ['country_code', 'Код страны'],
   ].map(([path, label]) => ({ path, label })),
   devices: [
-    ['kind', 'Тип устройства'], ['name', 'Название'], ['enabled', 'Устройство включено'], ['driver', 'Драйвер'],
+    ['id', 'Идентификатор устройства'], ['kind', 'Тип устройства'], ['name', 'Название'], ['enabled', 'Устройство включено'], ['driver', 'Драйвер'],
     ['connection.type', 'Тип подключения'], ['connection.host', 'Адрес подключения'],
     ['connection.port', 'Порт подключения'], ['connection.serial_port', 'Последовательный порт'], ['connection.baud', 'Скорость порта'],
     ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
@@ -102,8 +106,15 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['numeric_id', 'Числовой идентификатор'], ['name', 'Название'], ['northing', 'Северная координата'],
     ['easting', 'Восточная координата'], ['height', 'Высота'], ['reflector_height_m', 'Высота отражателя, м'], ['targetHeight', 'Целевая высота, м'],
     ['lens_shift_mm', 'Смещение призмы, мм'], ['learn_only', 'Только ручное обучение'],
-    ['scan_hz_rad', 'Горизонтальный угол наведения, рад'], ['scan_v_rad', 'Вертикальный угол наведения, рад'],
-    ['learned_at', 'Время обучения'], ['learned_faces', 'Данные обучения по кругам'],
+    ['scan_faces.face_i.status', 'Scan Face I · состояние'],
+    ['scan_faces.face_i.scan_hz_rad', 'Scan Face I · Hz, рад'],
+    ['scan_faces.face_i.scan_v_rad', 'Scan Face I · V, рад'],
+    ['scan_faces.face_i.scanned_at', 'Scan Face I · время'],
+    ['scan_faces.face_ii.status', 'Scan Face II · состояние'],
+    ['scan_faces.face_ii.scan_hz_rad', 'Scan Face II · Hz, рад'],
+    ['scan_faces.face_ii.scan_v_rad', 'Scan Face II · V, рад'],
+    ['scan_faces.face_ii.scanned_at', 'Scan Face II · время'],
+    ['learned_faces', 'Эталонные углы ручного Learn по кругам'],
   ].map(([path, label]) => ({ path, label })),
   setups: [
     ['name', 'Название'], ['northing', 'Северная координата'], ['easting', 'Восточная координата'],
@@ -268,7 +279,7 @@ function update_value(): void {
   editor_boolean.value = value === true
   editor_array.value = Array.isArray(value) ? value.map((item) => String(item)) : []
 }
-function choose_entry(): void { update_value() }
+function choose_entry(): void { pending_patch.value = {}; update_value() }
 
 async function open_create_entry(): Promise<void> {
   const id = `${props.section === 'devices' ? (props.device_kind === 'sensor' ? 'sensor' : 'tps') : props.section === 'cycles' ? 'cycle' : props.section === 'points' ? 'point' : 'setup'}-${Date.now().toString(36)}`
@@ -279,7 +290,8 @@ async function open_create_entry(): Promise<void> {
   error.value = ''
   message.value = ''
   if (props.section === 'devices') {
-    await load_driver_catalog()
+    await Promise.all([load_driver_catalog(), read_station_config_section(station_connection.value, 'points').then((value) => {
+    })])
   }
   create_connection_type.value = 'serial'
   create_point_ids.value = []
@@ -287,14 +299,10 @@ async function open_create_entry(): Promise<void> {
   create_enabled.value = false
   create_interval.value = '600'
   if (props.section === 'cycles') {
-    const [device_data, point_data] = await Promise.all([
-      read_station_config_section(station_connection.value, 'devices'),
-      read_station_config_section(station_connection.value, 'points'),
-    ])
+    const device_data = await read_station_config_section(station_connection.value, 'devices')
     const devices = Array.isArray(device_data) ? device_data as Record<string, unknown>[] : []
     const tps = devices.find((item) => ['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
     const sensors = devices.filter((item) => !['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
-    const points = Array.isArray(point_data) ? point_data as Record<string, unknown>[] : []
     const cycle_type = tps ? 'leica' : 'sensors'
     create_devices.value = devices
     create_points.value = points
@@ -387,12 +395,33 @@ async function create_entry(): Promise<void> {
 
 async function delete_entry(): Promise<void> {
   if (!selected.value || !selected.value.id || saving.value) return
-  if (!['points', 'cycles', 'setups'].includes(props.section)) return
-  const section = props.section as 'points' | 'cycles' | 'setups'
+  if (!['devices', 'points', 'cycles', 'setups'].includes(props.section)) return
+  const section = props.section as 'devices' | 'points' | 'cycles' | 'setups'
   const id = selected.value.id
+  if (section === 'devices') {
+    delete_target.value = { section, id }
+    delete_setup_choice.value = false
+    delete_dialog_open.value = true
+    return
+  }
+  await execute_delete(section, id, false)
+}
+
+async function execute_delete(section: 'devices' | 'points' | 'cycles' | 'setups', id: string, delete_setup: boolean): Promise<void> {
   let impact = ''
   try {
-    if (section === 'points') {
+    if (section === 'devices') {
+      saving.value = true; error.value = ''; message.value = ''
+      const result = await delete_station_config_entry(station_connection.value, section, id, { delete_setup })
+      output_result.value = redact_secrets(result)
+      message.value = `Устройство ${id} удалено${delete_setup ? ' вместе с Setup' : '; Setup сохранён'}.`
+      delete_dialog_open.value = false
+      delete_target.value = null
+      await load()
+      selected.value = null
+      saving.value = false
+      return
+    } else if (section === 'points') {
       const [cycles_raw, setups_raw] = await Promise.all([
         read_station_config_section(station_connection.value, 'cycles'),
         read_station_config_section(station_connection.value, 'setups'),
@@ -476,7 +505,9 @@ async function load(): Promise<void> {
       create_driver_catalog.value = []
       driver_catalog_error.value = ''
     }
-    selected_id.value = entries.value[0]?.id ?? ''
+    const previous_id = selected_id.value
+    selected_id.value = entries.value.some((entry) => entry.id === previous_id)
+      ? previous_id : (entries.value[0]?.id ?? '')
     field_path.value = ''
     patch_json.value = 'null'
   } catch (cause) {
@@ -497,6 +528,52 @@ function make_patch(path: string, value: unknown): Record<string, unknown> {
   }
   target[parts[parts.length - 1]!] = value
   return patch
+}
+
+function stage_current_field(): void {
+  if (!selected.value || !field_path.value.trim()) return
+  let value: unknown
+  if (field_is_boolean.value) value = editor_boolean.value
+  else if (field_is_number.value) {
+    const text = String(editor_number.value ?? '').trim(); value = Number(text)
+    if (!text || !Number.isFinite(value)) { error.value = 'Введите корректное число.'; return }
+  } else if (field_is_array.value) value = editor_array.value.map(item => item.trim()).filter(Boolean)
+  else if (field_enum_options.value.length || typeof selected_field_value.value === 'string' || selected_field_value.value === undefined) value = editor_text.value
+  else { try { value = JSON.parse(patch_json.value) } catch { error.value = 'Некорректный JSON.'; return } }
+  try {
+    const staged = make_patch(field_path.value, value)
+    const merge = (target: Record<string, any>, source: Record<string, any>) => {
+      for (const [key, child] of Object.entries(source)) {
+        if (child && typeof child === 'object' && !Array.isArray(child)) {
+          const base = target[key] && typeof target[key] === 'object' && !Array.isArray(target[key]) ? target[key] : {}
+          target[key] = { ...base }; merge(target[key], child)
+        } else target[key] = child
+      }
+    }
+    const next = { ...pending_patch.value }; merge(next, staged); pending_patch.value = next
+    message.value = `Поле ${field_path.value} добавлено в пакет изменений (${Object.keys(next).length} верхнеуровневых групп).`
+    error.value = ''
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Не удалось добавить поле.' }
+}
+async function apply_pending_patch(): Promise<void> {
+  if (!selected.value || !Object.keys(pending_patch.value).length || saving.value) return
+  if (props.section === 'points' && pending_patch.value.learn_only === false) {
+    const current = selected.value.value
+    for (const [key, label] of [['northing','Northing'],['easting','Easting'],['height','Height']] as const) {
+      if ((current as any)[key] === '' || (current as any)[key] == null) {
+        const entered = window.prompt(`Введите ${label} для точки ${selected.value.id}:`)
+        if (entered === null || !entered.trim() || !Number.isFinite(Number(entered))) { error.value = `Требуется корректное значение ${label}.`; return }
+        pending_patch.value = { ...pending_patch.value, [key]: Number(entered) }
+      }
+    }
+  }
+  saving.value = true; error.value = ''; message.value = ''
+  try {
+    const result = await patch_station_config(station_connection.value, props.section, pending_patch.value, is_collection.value ? selected.value.id : undefined)
+    if (result !== undefined) { const safe = redact_secrets(result); output_result.value = safe; publish_station_output(`PATCH ${props.section}/${selected.value.id}`, safe) }
+    pending_patch.value = {}; await load(); message.value = 'Пакет изменений сохранён станцией.'
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Не удалось сохранить пакет изменений.' }
+  finally { saving.value = false }
 }
 
 async function save(): Promise<void> {
@@ -532,6 +609,24 @@ async function save(): Promise<void> {
   try { patch = make_patch(field_path.value, value) } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Некорректный путь поля.'
     return
+  }
+  // A point cannot become a fixed point without known coordinates. Offer to
+  // collect all three values before sending the single atomic PATCH.
+  if (props.section === 'points' && field_path.value === 'learn_only' && value === false) {
+    const current = selected.value?.value ?? {}
+    const coordPatch: Record<string, unknown> = {}
+    for (const [key, label] of [['northing', 'Northing'], ['easting', 'Easting'], ['height', 'Height']] as const) {
+      const existing = (current as Record<string, unknown>)[key]
+      if (existing === null || existing === undefined || existing === '') {
+        const entered = window.prompt(`Введите ${label} для точки ${selected.value?.id ?? ''}:`)
+        if (entered === null || !entered.trim() || !Number.isFinite(Number(entered))) {
+          error.value = `Для отключения learn_only необходимо указать корректное значение ${label}.`
+          return
+        }
+        coordPatch[key] = Number(entered)
+      }
+    }
+    patch = { ...patch, ...coordPatch }
   }
   if (is_collection.value && !selected.value.id) {
     error.value = 'У выбранной записи отсутствует идентификатор.'
@@ -577,14 +672,13 @@ onMounted(load)
       <p v-else-if="message" class="notice">{{ message }}</p>
       <p v-if="loading" class="muted">Загрузка конфигурации…</p>
       <div v-if="!loading" class="config-layout">
-        <details class="config-collapse" open>
-          <summary>Поля конфигурации</summary>
         <section class="panel config-list">
+          <h2 class="config-fixed-heading">Поля конфигурации</h2>
           <div class="config-section-heading">
             <span class="muted">Записей: {{ config_rows.length }}</span>
             <div class="config-actions">
               <button v-if="can_create_entry" class="btn btn-primary" type="button" @click="open_create_entry">＋ {{ section === 'devices' ? (device_kind === 'sensor' ? 'Добавить датчик вручную' : 'Добавить тахеометр вручную') : 'Добавить запись' }}</button>
-              <button v-if="['points','cycles','setups'].includes(section) && selected" class="btn" type="button" :disabled="saving" @click="delete_entry">Удалить запись</button>
+              <button v-if="['devices','points','cycles','setups'].includes(section) && selected" class="btn" type="button" :disabled="saving" @click="delete_entry">Удалить запись</button>
               <button v-if="['points','cycles','setups'].includes(section)" class="btn" type="button" :disabled="saving" @click="reset_section(section as 'points' | 'cycles' | 'setups')">Сбросить раздел</button>
               <button v-if="['points','cycles','setups'].includes(section)" class="btn" type="button" :disabled="saving" @click="reset_section('all')">Полный сброс</button>
             </div>
@@ -595,7 +689,9 @@ onMounted(load)
             <CompactSelect v-model="selected_id" :options="entry_select_options" placeholder="Выберите запись"
               aria-label="Запись конфигурации" @update:model-value="choose_entry" />
           </label>
-          <div v-if="selected" class="config-table-wrap">
+          <details v-if="selected" class="config-collapse config-values-collapse">
+            <summary>Поля и значения</summary>
+          <div class="config-table-wrap">
             <table class="config-table">
               <thead><tr><th>Поле</th><th>Тип</th><th>Значение</th></tr></thead>
               <tbody>
@@ -607,9 +703,9 @@ onMounted(load)
               </tbody>
             </table>
           </div>
+          </details>
         </section>
-        </details>
-        <details v-if="selected" class="config-collapse" open>
+        <details v-if="selected" class="config-collapse">
           <summary>Изменить поле</summary>
         <section class="panel form config-editor">
           
@@ -664,10 +760,16 @@ onMounted(load)
               <JsonTreeViewer :value="redact_secrets(selected_field_value)" />
             </div>
           </label>
-          <button class="btn btn-primary"
+          <div class="button-row">
+            <button class="btn" type="button" :disabled="saving || loading || !field_path.trim() || !selected" @click="stage_current_field">Добавить поле в пакет</button>
+            <button class="btn btn-primary" type="button" :disabled="saving || loading || !Object.keys(pending_patch).length" @click="apply_pending_patch">{{ saving ? 'Сохранение…' : `Сохранить пакет (${Object.keys(pending_patch).length})` }}</button>
+            <button class="btn" type="button" :disabled="!Object.keys(pending_patch).length || saving" @click="pending_patch = {}">Очистить пакет</button>
+          </div>
+          <p v-if="Object.keys(pending_patch).length" class="muted">Подготовлены изменения: {{ JSON.stringify(pending_patch) }}</p>
+          <button class="btn" type="button"
             :disabled="saving || loading || !field_path.trim() || !selected
               || (props.section === 'devices' && field_path === 'driver' && !available_patch_drivers.length)"
-            @click="save">{{ saving ? 'Обновление…' : 'Обновить' }}</button>
+            @click="save">Сохранить только текущее поле</button>
         </section>
         </details>
         <details v-if="creating" class="config-collapse" open>
@@ -695,7 +797,7 @@ onMounted(load)
             <label><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
-            <p class="muted">Новая запись сохраняется выключенной. После проверки параметров включите прибор.</p>
+            <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>
           </template>
           <template v-else-if="section === 'cycles'">
             <label><span class="field-label">Тип цикла</span><select v-model="create_cycle_type"><option value="leica">Тахеометр</option><option value="sensors">Датчики</option></select></label>
@@ -717,10 +819,24 @@ onMounted(load)
       </div>
       <StationResultPanel v-if="output_result !== null" title="Ответ станции" :result="output_result" />
     </template>
+    <div v-if="delete_dialog_open && delete_target" class="delete-confirm-backdrop" role="presentation">
+      <section class="panel delete-confirm" role="dialog" aria-modal="true" aria-labelledby="delete-device-title">
+        <h2 id="delete-device-title">Удалить устройство {{ delete_target.id }}?</h2>
+        <p>Конфигурация устройства будет удалена со станции, драйвер остановлен, а ссылки в циклах очищены. История измерений сохранится.</p>
+        <label class="create-check"><input v-model="delete_setup_choice" type="checkbox" /> Удалить также связанный Setup</label>
+        <p class="muted">По умолчанию Setup сохраняется вместе с его ID и параметрами.</p>
+        <div class="config-actions"><button class="btn" type="button" :disabled="saving" @click="delete_dialog_open = false; delete_target = null">Отмена</button><button class="btn btn-primary" type="button" :disabled="saving" @click="execute_delete(delete_target!.section, delete_target!.id, delete_setup_choice)">{{ saving ? 'Удаление…' : 'Удалить устройство' }}</button></div>
+      </section>
+    </div>
   </section>
 </template>
 
 <style scoped>
+.delete-confirm-backdrop { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:16px; background:rgba(0,0,0,.48); }
+.delete-confirm { width:min(520px,100%); display:grid; gap:12px; padding:20px; }
+.delete-confirm h2,.delete-confirm p { margin:0; }
+.config-fixed-heading { margin:0 0 12px; font-size:1rem; font-weight:700; color:var(--text); }
+.config-values-collapse { margin-top:12px; }
 .config-layout { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr); gap:14px; align-items:start; min-width:0; width:100%; max-width:100%; }
 .config-collapse { min-width:0; width:100%; max-width:100%; }
 .config-collapse > summary { cursor:pointer; list-style:none; display:flex; align-items:center; gap:10px; padding:12px 15px; border:1px solid var(--border); border-radius:12px; background:var(--surface); color:var(--text); font-weight:650; }

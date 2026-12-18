@@ -14,6 +14,7 @@ import {
   read_station_config_section,
   run_station_command,
   patch_station_config,
+  create_station_device_config,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -420,6 +421,33 @@ describe('station API client', () => {
     await expect(station_request(SAME_ORIGIN_CONNECTION, '/api/v1/command', {
       method: 'POST', body: { action: 'exec', payload: { command: 'rm -rf /' } },
     })).rejects.toThrow('Этот маршрут станции не разрешён клиентом.')
+  })
+
+  it('allows manual device creation and posts the device config to Field_Node', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: {
+      updated: true, created: true, device_id: 'sensor-manual', setup_id: 'sensor-manual', setup_created: true,
+    } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    const device = { id: 'sensor-manual', kind: 'sensor', name: 'Manual sensor', enabled: false,
+      driver: 'inclinometer/nivel210', connection: { type: 'serial', serial_port: '/dev/ttyUSB0', baud: 9600 },
+      options: { point_id: 'P-1' } }
+    await create_station_device_config(SAME_ORIGIN_CONNECTION, device)
+    expect(fetch_mock.mock.calls[0]![0]).toBe(
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/devices/sensor-manual/config`,
+    )
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'POST' })
+    expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toEqual(device)
+  })
+
+  it('creates a device through the restricted command contract on Android bridge', async () => {
+    const request = vi.fn((request_id: string, _base: string, _token: string, _method: string, path: string, body: string) => {
+      expect(path).toBe('/command')
+      expect(JSON.parse(body)).toEqual({ action: 'update_device_config', payload: expect.objectContaining({ previous_id: 'tps-manual' }) })
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: { setup_id: 'tps-manual' } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+    await create_station_device_config(CONNECTION, { id: 'tps-manual', kind: 'leica', name: 'Manual TPS', enabled: false, options: {} })
+    expect(request).toHaveBeenCalledTimes(1)
   })
 
   it('uses the station PATCH endpoint for partial configuration updates in browsers', async () => {

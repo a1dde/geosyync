@@ -49,6 +49,7 @@ export type StationCycle = {
   setup_id?: string
   face_mode?: string
   point_ids?: string[]
+  /** Sensor setup IDs (equal to their owning sensor device IDs). */
   sensor_ids?: string[]
   sensor_id?: string
   schedule?: StationCycleSchedule
@@ -60,6 +61,17 @@ export type StationDevice = {
   name: string
   enabled: boolean
   driver?: string
+  /** Device options include setup_id; Field_Node keeps it equal to id. */
+  options?: Record<string, unknown>
+}
+
+export type StationDeviceConfigResult = {
+  updated: boolean
+  created?: boolean
+  device_id: string
+  setup_id: string
+  setup_created?: boolean
+  enabled: boolean
 }
 
 export type StationPoint = Record<string, unknown> & {
@@ -361,10 +373,11 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|setups|cycles)/${encoded_id}$`).test(path)
   }
   if (method === 'DELETE') {
-    return new RegExp(`^${STATION_API_PREFIX}/config/(?:points|cycles|setups)/${encoded_id}$`).test(path)
+    return new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|cycles|setups)/${encoded_id}$`).test(path)
   }
   if (method === 'POST') {
-    return new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
+    return new RegExp(`^${STATION_API_PREFIX}/devices/${encoded_id}/config$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
@@ -384,7 +397,7 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
   if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
-  if (body.action === 'delete_config_entry') return ['points','cycles','setups'].includes(String(body.payload.section))
+  if (body.action === 'delete_config_entry') return ['devices','points','cycles','setups'].includes(String(body.payload.section))
     && typeof body.payload.item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.item_id)
   if (body.action === 'reset_config') return ['points','cycles','setups','all'].includes(String(body.payload.section))
   if (body.action === 'patch_config') {
@@ -853,10 +866,16 @@ export async function patch_station_config(
 export async function create_station_device_config(
   connection: StationConnection,
   device: Record<string, unknown>,
-): Promise<unknown> {
+): Promise<{ ok: true; result: StationDeviceConfigResult }> {
   const id = String(device.id ?? '').trim()
   if (!id) throw new Error('Укажите идентификатор прибора.')
-  return station_request<unknown>(connection, `${STATION_API_PREFIX}/devices/${encodeURIComponent(id)}/config`, {
+  // Android WebView bridge uses the command endpoint because the native
+  // bridge has a narrower HTTP-method surface. Both transports dispatch to
+  // the same Field_Node update_device_config contract.
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'update_device_config', { device, previous_id: id }) as Promise<{ ok: true; result: StationDeviceConfigResult }>
+  }
+  return station_request<{ ok: true; result: StationDeviceConfigResult }>(connection, `${STATION_API_PREFIX}/devices/${encodeURIComponent(id)}/config`, {
     method: 'POST', body: device,
   })
 }
@@ -873,16 +892,17 @@ export async function create_station_config_entry(
 
 export async function delete_station_config_entry(
   connection: StationConnection,
-  section: Extract<StationConfigSection, 'points' | 'cycles' | 'setups'>,
+  section: Extract<StationConfigSection, 'devices' | 'points' | 'cycles' | 'setups'>,
   item_id: string,
+  options: { delete_setup?: boolean } = {},
 ): Promise<unknown> {
   const safe_id = String(item_id).trim()
   if (!safe_id) throw new Error('Не указан идентификатор конфигурации.')
   if (window.GeosyncStationBridge) {
-    return run_station_command(connection, 'delete_config_entry', { section, item_id: safe_id })
+    return run_station_command(connection, 'delete_config_entry', { section, item_id: safe_id, ...options })
   }
   return station_request<unknown>(connection,
-    `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}`,
+    `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}${options.delete_setup ? '?delete_setup=true' : ''}`,
     { method: 'DELETE' })
 }
 
