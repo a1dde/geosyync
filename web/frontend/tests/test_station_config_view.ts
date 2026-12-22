@@ -55,6 +55,10 @@ describe('station config driver enum editor', () => {
     expect(chosen).toBeTruthy()
     chosen.click()
     await flushPromises()
+    const stage = wrapper.findAll('.config-editor button').find(button => button.text() === 'Добавить поле в пакет')
+    expect(stage).toBeDefined()
+    await stage!.trigger('click')
+    expect(mocks.patch_station_config).not.toHaveBeenCalled()
     await wrapper.find('.config-editor .btn-primary').trigger('click')
     await flushPromises()
 

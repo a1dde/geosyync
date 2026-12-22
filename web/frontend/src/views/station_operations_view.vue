@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import KolidaPanel from '@/components/kolida_panel.vue'
 import PageHeader from '@/components/page_header.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 import {
-  learn_station_point, measure_station_point, read_station_cycles, read_station_devices,
+  get_kolida_cycle_error, has_kolida_aim, read_kolida_sequence,
+  is_kolida_device, learn_station_point, measure_station_point, read_station_cycles, read_station_devices,
   read_station_points, read_station_setups, run_station_cycle,
   type StationCycle, type StationDevice, type StationPoint, type StationSetup,
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 import { publish_station_output } from '@/api/station_output'
 
-type Mode = 'learn' | 'measure' | 'cycle'
+type Mode = 'kolida' | 'learn' | 'measure' | 'cycle'
 const mode = ref<Mode>('learn')
 const devices = ref<StationDevice[]>([])
 const points = ref<StationPoint[]>([])
@@ -31,7 +33,9 @@ const error = ref('')
 const result = ref<unknown>(null)
 const result_title = ref('Результат операции')
 const tps_devices = computed(() => devices.value.filter((item) => ['tps','leica','total_station'].includes(item.kind.toLowerCase())))
-const enabled_cycles = computed(() => cycles.value.filter((item) => item.enabled))
+const kolida_devices = computed(() => tps_devices.value.filter(is_kolida_device))
+const enabled_cycles = computed(() => cycles.value.filter(item => item.enabled
+  && (item.cycle_type === 'sensors' || tps_devices.value.some(device => device.enabled && device.id === item.device_id))))
 const selected_point = computed(() => points.value.find((item) => item.id === point_id.value))
 function face_status(face: 'face_i' | 'face_ii'): { scan: string; learned: boolean } {
   const scans = selected_point.value?.scan_faces as Record<string, { status?: string }> | undefined
@@ -43,10 +47,50 @@ function face_status(face: 'face_i' | 'face_ii'): { scan: string; learned: boole
       && typeof face_learned?.v_rad === 'number' && Number.isFinite(face_learned.v_rad),
   }
 }
-const can_submit = computed(() => station_connected.value && !busy.value
+const selected_cycle = computed(() => enabled_cycles.value.find(item => item.id === cycle_id.value))
+const is_kolida_point = computed(() => kolida_devices.value.some(item => item.id === device_id.value))
+const kolida_target = computed(() => {
+  const cycle = selected_cycle.value
+  const target_id = mode.value === 'cycle'
+    ? (cycle?.cycle_type === 'leica' ? cycle.device_id : undefined) : device_id.value
+  return kolida_devices.value.find(item => item.id === target_id)
+})
+const is_confirming = ref(false)
+let is_mounted = true
+onBeforeUnmount(() => { is_mounted = false })
+watch([device_id, is_kolida_point], () => {
+  if (is_kolida_point.value) {
+    face_mode.value = 'per_point_two_face'
+    setup_id.value = String(kolida_target.value?.options?.setup_id || device_id.value)
+    use_atr.value = true
+  } else {
+    face_mode.value = 'per_point_two_face'
+    use_atr.value = true
+    setup_id.value = setups.value.find(item => item.id === device_id.value)?.id ?? setups.value[0]?.id ?? ''
+  }
+})
+watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, use_atr, point_name,
+  numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false })
+const kolida_issue = computed(() => {
+  const device = kolida_target.value
+  if (!device) return ''
+  const serial = device.options?.kolida_serial
+  if (typeof serial !== 'string' || !/^[0-9]+$/.test(serial)) return 'Укажите серийный номер KTS-591.'
+  if (mode.value === 'cycle' && selected_cycle.value) {
+    return get_kolida_cycle_error(device, selected_cycle.value, points.value, setups.value)
+  }
+  if (!selected_point.value) return 'Выберите пункт или создайте его в разделе «Пункты».'
+  const setup = setups.value.find(item => item.id === setup_id.value)
+  if (!setup) return 'Для KTS-591 требуется стояние ' + device.id + '.'
+  if (mode.value === 'measure') {
+    if (!has_kolida_aim(selected_point.value, face_mode.value)) return 'Сначала выполните Learn для выбранного пункта.'
+  }
+  return ''
+})
+const can_submit = computed(() => station_connected.value && !busy.value && !loading.value && !kolida_issue.value
   && (mode.value === 'cycle'
-    ? !!cycle_id.value
-    : !!device_id.value && !!point_id.value && !!setup_id.value))
+    ? enabled_cycles.value.some(item => item.id === cycle_id.value)
+    : mode.value !== 'kolida' && tps_devices.value.some(item => item.enabled && item.id === device_id.value) && !!point_id.value && !!setup_id.value))
 
 async function load(): Promise<void> {
   if (!station_connected.value) return
@@ -61,21 +105,44 @@ async function load(): Promise<void> {
     points.value = next_points
     setups.value = next_setups
     cycles.value = next_cycles
+    if (!kolida_devices.value.length && mode.value === 'kolida') mode.value = 'learn'
     if (!tps_devices.value.some((item) => item.id === device_id.value)) device_id.value = tps_devices.value.find((item) => item.enabled)?.id ?? ''
     if (!points.value.some((item) => item.id === point_id.value)) point_id.value = points.value[0]?.id ?? ''
-    if (!setups.value.some((item) => item.id === setup_id.value)) setup_id.value = setups.value[0]?.id ?? ''
-    if (!cycles.value.some((item) => item.id === cycle_id.value)) cycle_id.value = enabled_cycles.value[0]?.id ?? ''
+    if (is_kolida_point.value) setup_id.value = String(kolida_target.value?.options?.setup_id || device_id.value)
+    else if (!setups.value.some((item) => item.id === setup_id.value)) setup_id.value = setups.value[0]?.id ?? ''
+    if (!enabled_cycles.value.some((item) => item.id === cycle_id.value)) cycle_id.value = enabled_cycles.value[0]?.id ?? ''
   } catch (cause) {
+    devices.value = []
+    cycles.value = []
+    mode.value = 'learn'
     error.value = cause instanceof Error ? cause.message : 'Не удалось загрузить параметры операций.'
   } finally { loading.value = false }
 }
 
 async function submit(): Promise<void> {
   if (!can_submit.value) return
+  const target = kolida_target.value
+  if (target && !is_confirming.value) {
+    is_confirming.value = true
+    return
+  }
+  const connection = station_connection.value
   busy.value = true
   error.value = ''
   result.value = null
   try {
+    if (target) {
+      if (mode.value === 'kolida') return
+      await read_kolida_sequence(connection, target.id, String(target.options?.kolida_serial),
+        mode.value)
+      if (mode.value === 'cycle') {
+        const current = (await read_station_cycles(connection)).find(item => item.id === cycle_id.value)
+        if (!current || JSON.stringify(current) !== JSON.stringify(selected_cycle.value)) {
+          throw new Error('Цикл изменился. Обновите список и проверьте параметры.')
+        }
+      }
+      if (!is_mounted || !is_confirming.value || connection !== station_connection.value || !station_connected.value) return
+    }
     if (mode.value === 'learn') {
       result.value = await learn_station_point(station_connection.value, device_id.value, {
         point_id: point_id.value, setup_id: setup_id.value, face_mode: face_mode.value,
@@ -85,6 +152,10 @@ async function submit(): Promise<void> {
         create_if_missing: create_if_missing.value,
       })
       result_title.value = `Learn · ${point_id.value}`
+      if (target) {
+        try { points.value = await read_station_points(connection) }
+        catch { points.value = []; error.value = 'Обновите список пунктов после Learn.' }
+      }
     } else if (mode.value === 'measure') {
       result.value = await measure_station_point(station_connection.value, device_id.value, {
         point_ids: [point_id.value], setup_id: setup_id.value, face_mode: face_mode.value,
@@ -101,6 +172,7 @@ async function submit(): Promise<void> {
     result.value = { ok: false, error: error.value }
     result_title.value = 'Ошибка операции'
   } finally {
+    is_confirming.value = false
     if (result.value !== null) publish_station_output(result_title.value, result.value)
     busy.value = false
   }
@@ -112,18 +184,21 @@ onMounted(load)
 <template>
   <section>
     <PageHeader title="Операции">
-      <template #actions><button class="btn" :disabled="loading || !station_connected" @click="load">Обновить</button></template>
+      <template #actions><button class="btn" :disabled="busy || loading || !station_connected" @click="load">Обновить</button></template>
     </PageHeader>
     <p v-if="!station_connected" class="notice">Подключитесь к станции во вкладке «Узел».</p>
     <template v-else>
       <div class="button-row operation-modes" role="tablist" aria-label="Тип операции">
-        <button class="btn" :class="{ 'btn-primary': mode === 'learn' }" role="tab" :aria-selected="mode === 'learn'" @click="mode = 'learn'; result = null">Learn</button>
-        <button class="btn" :class="{ 'btn-primary': mode === 'measure' }" role="tab" :aria-selected="mode === 'measure'" @click="mode = 'measure'; result = null">Single Measure</button>
-        <button class="btn" :class="{ 'btn-primary': mode === 'cycle' }" role="tab" :aria-selected="mode === 'cycle'" @click="mode = 'cycle'; result = null">Cycle start</button>
+        <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'learn' }" role="tab" :aria-selected="mode === 'learn'" @click="mode = 'learn'; result = null">Learn</button>
+        <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'measure' }" role="tab" :aria-selected="mode === 'measure'" @click="mode = 'measure'; result = null">Single Measure</button>
+        <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'cycle' }" role="tab" :aria-selected="mode === 'cycle'" @click="mode = 'cycle'; result = null">Cycle start</button>
+        <button v-if="kolida_devices.length" class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'kolida' }"
+          role="tab" :aria-selected="mode === 'kolida'" @click="mode = 'kolida'; result = null">Kolida KTS-591</button>
       </div>
-      <details class="operation-config-collapse" open>
+      <KolidaPanel v-if="mode === 'kolida' && !loading" :devices="kolida_devices" @busy="busy = $event" />
+      <details v-else class="operation-config-collapse" open>
         <summary>Параметры операции</summary>
-      <section class="panel form operation-form">
+      <fieldset class="panel form operation-form" :disabled="busy">
         <p v-if="loading" class="muted">Загрузка конфигурации…</p>
         <template v-else-if="mode === 'cycle'">
           <label><span class="field-label">Цикл</span>
@@ -150,7 +225,8 @@ onMounted(load)
             <strong>Состояние наведения · {{ selected_point.name || selected_point.id }}</strong>
             <span>Face I: Scan — {{ face_status('face_i').scan }} · Learned — {{ face_status('face_i').learned ? 'есть' : 'нет' }}</span>
             <span>Face II: Scan — {{ face_status('face_ii').scan }} · Learned — {{ face_status('face_ii').learned ? 'есть' : 'нет' }}</span>
-            <small>При ошибке последнего Scan используется Learned соответствующего круга. Если оба источника отсутствуют, измерение не начнётся.</small>
+            <small v-if="is_kolida_point">Для измерения нужен Learn. При ошибке Scan станция использует обученное направление.</small>
+            <small v-else>При ошибке последнего Scan используется Learned соответствующего круга. Если оба источника отсутствуют, измерение не начнётся.</small>
           </div>
           <div v-if="mode === 'learn'" class="form-grid learn-extra">
             <label><span class="field-label">Имя нового пункта (необязательно)</span><input v-model="point_name" /></label>
@@ -158,11 +234,27 @@ onMounted(load)
             <label class="check-field"><input v-model="create_if_missing" type="checkbox" /> Создать пункт, если его нет</label>
           </div>
         </template>
+        <template v-if="kolida_target">
+          <p class="notice">KTS-591 · {{ kolida_target.id }} · № {{ kolida_target.options?.kolida_serial }} ·
+            ATR {{ (mode === 'cycle' ? true : use_atr) ? 'вкл.' : 'выкл.' }}
+            <span v-if="mode === 'cycle'"> · Пункты {{ selected_cycle?.point_ids?.join(', ') }}</span>
+            <br />
+            <span v-if="mode === 'learn'">Learn измеряет по текущему направлению трубы.</span>
+          </p>
+          <p v-if="kolida_issue" class="notice notice-error">{{ kolida_issue }}</p>
+          <div v-if="is_confirming && !busy" class="notice">
+            <p>Проверьте прибор и свободное пространство для поворота. Цель · {{ mode === 'cycle' ? cycle_id : point_id }}</p>
+            <div class="button-row">
+              <button class="btn" @click="is_confirming = false">Отмена</button>
+              <button class="btn btn-primary" :disabled="!can_submit" @click="submit">Подтвердить {{ mode }}</button>
+            </div>
+          </div>
+        </template>
         <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
-        <button class="btn btn-primary" :disabled="!can_submit || loading" @click="submit">
+        <button v-if="!is_confirming || busy" class="btn btn-primary" :disabled="!can_submit || loading" @click="submit">
           {{ busy ? 'Выполняется…' : mode === 'learn' ? 'Выполнить Learn' : mode === 'measure' ? 'Измерить пункт' : 'Запустить цикл' }}
         </button>
-      </section>
+      </fieldset>
       </details>
       <StationResultPanel v-if="result !== null" :title="result_title" :result="result" />
     </template>
@@ -175,7 +267,7 @@ onMounted(load)
 .operation-config-collapse > summary { cursor:pointer; font-weight:700; padding:12px 15px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
 .operation-config-collapse[open] > summary { border-radius:12px 12px 0 0; }
 .operation-config-collapse[open] > .operation-form { border-radius:0 0 12px 12px; margin-top:0; }
-.operation-form { display:grid; gap:14px; max-width:820px; }
+.operation-form { min-width:0; display:grid; gap:14px; max-width:820px; }
 .face-state { display:grid; gap:4px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-size:13px; }\n.face-state small { color:var(--muted); }\n.learn-extra { padding-top:12px; border-top:1px solid var(--border); }
 .check-field { display:flex; align-items:center; gap:8px; align-self:end; min-height:40px; }
 @media(max-width:600px) { .operation-modes { display:grid; grid-template-columns:1fr; } }

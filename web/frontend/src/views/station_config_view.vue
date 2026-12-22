@@ -6,7 +6,8 @@ import JsonTreeViewer from '@/components/json_tree_viewer.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 import CompactSelect from '@/components/compact_select.vue'
 import {
-  create_station_config_entry, create_station_device_config, patch_station_config,
+  get_kolida_cycle_error, read_station_points, read_station_setups,
+  is_kolida_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
@@ -53,6 +54,15 @@ const create_easting = ref('0')
 const create_height = ref('0')
 const create_device_kind = ref<'tps' | 'sensor'>('tps')
 const create_driver = ref('')
+const kolida_serial = ref('')
+const is_creating_kolida = computed(() => create_driver.value === 'kolida_kts591')
+watch(create_driver, () => {
+  kolida_serial.value = ''
+  if (is_creating_kolida.value) {
+    create_connection_type.value = 'serial'
+    create_baud.value = '9600'
+  }
+})
 const create_connection_type = ref('serial')
 const create_serial_port = ref('/dev/ttyUSB0')
 const create_baud = ref('9600')
@@ -60,6 +70,8 @@ const create_bus_address = ref('1')
 const create_host = ref('192.168.1.100')
 const create_port = ref('10001')
 const create_devices = ref<Record<string, unknown>[]>([])
+const is_kolida_cycle = computed(() => create_cycle_type.value === 'leica'
+  && create_devices.value.some(item => item.id === create_device_id.value && is_kolida_device(item)))
 const create_points = ref<Record<string, unknown>[]>([])
 const create_driver_catalog = ref<StationDeviceDriver[]>([])
 const create_drivers_loading = ref(false)
@@ -95,6 +107,7 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['connection.port', 'Порт подключения'], ['connection.serial_port', 'Последовательный порт'], ['connection.baud', 'Скорость порта'],
     ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
     ['connection.tcp_host', 'TCP-адрес'], ['connection.tcp_port', 'TCP-порт'],
+    ['options.protocol_profile', 'Профиль GeoCOM'], ['options.kolida_serial', 'Серийный номер Kolida KTS-591'],
     ['options.initialize', 'Инициализация при подключении'], ['options.setup_id', 'Стояние по умолчанию'],
     ['options.face_mode', 'Режим круга'], ['options.use_atr', 'Использовать ATR'],
     ['options.search_rad', 'Радиус поиска'], ['options.verify_aim', 'Проверять наведение'],
@@ -137,7 +150,8 @@ const schema_properties = computed<Record<string, any>>(() => {
   return model?.properties && typeof model.properties === 'object' ? model.properties : {}
 })
 const field_options = computed(() => {
-  const known = FIELD_OPTIONS[props.section]
+  const known = FIELD_OPTIONS[props.section].filter(field => !field.path.startsWith('options.kolida_')
+    || (selected.value && is_kolida_device(selected.value.value)))
   const known_paths = new Set(known.map((field) => field.path))
   const dynamic = Object.entries(schema_properties.value)
     .filter(([path, schema]) => !known_paths.has(path) && schema?.editable !== false && !schema?.alias_of)
@@ -233,7 +247,8 @@ const field_is_array = computed(() => ['point_ids', 'sensor_ids'].includes(field
   || schema_type.value === 'array'
   || (Array.isArray(selected_field_value.value)
     && selected_field_value.value.every((item) => typeof item === 'string')))
-const field_is_boolean = computed(() => typeof selected_field_value.value === 'boolean' || schema_type.value === 'boolean')
+const field_is_boolean = computed(() => ['park_after_cycle'].includes(field_path.value)
+  || typeof selected_field_value.value === 'boolean' || schema_type.value === 'boolean')
 const field_is_number = computed(() => typeof selected_field_value.value === 'number' || ['number', 'integer'].includes(schema_type.value))
 const field_is_secret = computed(() => is_secret_field(field_path.value.split('.').at(-1) ?? ''))
 const enum_options: Record<string, { value: string; label: string }[]> = {
@@ -242,6 +257,7 @@ const enum_options: Record<string, { value: string; label: string }[]> = {
     { value: 'face_i', label: 'Круг I' },
     { value: 'face_ii', label: 'Круг II' },
   ],
+  'options.protocol_profile': ['auto', 'leica', 'kolida_kts491r', 'kolida_kts591'].map(value => ({ value, label: value })),
   'options.face_mode': [
     { value: 'per_point_two_face', label: 'Два круга для каждой точки' },
     { value: 'face_i', label: 'Круг I' },
@@ -290,8 +306,7 @@ async function open_create_entry(): Promise<void> {
   error.value = ''
   message.value = ''
   if (props.section === 'devices') {
-    await Promise.all([load_driver_catalog(), read_station_config_section(station_connection.value, 'points').then((value) => {
-    })])
+    await load_driver_catalog()
   }
   create_connection_type.value = 'serial'
   create_point_ids.value = []
@@ -299,7 +314,11 @@ async function open_create_entry(): Promise<void> {
   create_enabled.value = false
   create_interval.value = '600'
   if (props.section === 'cycles') {
-    const device_data = await read_station_config_section(station_connection.value, 'devices')
+    const [device_data, point_data] = await Promise.all([
+      read_station_config_section(station_connection.value, 'devices'),
+      read_station_config_section(station_connection.value, 'points'),
+    ])
+    const points = Array.isArray(point_data) ? point_data as Record<string, unknown>[] : []
     const devices = Array.isArray(device_data) ? device_data as Record<string, unknown>[] : []
     const tps = devices.find((item) => ['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
     const sensors = devices.filter((item) => !['tps', 'leica', 'total_station'].includes(String(item.kind ?? '').toLowerCase()))
@@ -344,8 +363,16 @@ async function create_entry(): Promise<void> {
       if (!selected_create_driver.value) throw new Error('Выберите драйвер из каталога Field_Node.')
       if (create_connection_type.value === 'serial' && (!Number.isInteger(baud) || baud < 300)) throw new Error('Проверьте скорость последовательного порта.')
       if (create_connection_type.value === 'tcp' && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error('Проверьте TCP-порт.')
-      entry = { id: create_id.value.trim(), kind: create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
-        connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address }, options: {} }
+      if (is_creating_kolida.value && (create_connection_type.value !== 'serial'
+        || !create_serial_port.value.trim() || !/^[0-9]+$/.test(kolida_serial.value))) {
+        throw new Error('Для KTS-591 укажите последовательный порт и серийный номер из цифр.')
+      }
+      entry = { id: create_id.value.trim(), kind: is_creating_kolida.value ? 'tps' : create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
+        connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
+        options: is_creating_kolida.value ? {
+          protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value,
+          initialize: false, automatic_activation: false, face_mode: 'face_i',
+        } : {} }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
       if (!Number.isInteger(interval) || interval < 1) throw new Error('Интервал цикла должен быть целым числом больше нуля.')
@@ -358,7 +385,8 @@ async function create_entry(): Promise<void> {
         device_id: create_cycle_type.value === 'leica' ? create_device_id.value : '',
         point_ids: create_cycle_type.value === 'leica' ? create_point_ids.value : [],
         sensor_ids: create_cycle_type.value === 'sensors' ? create_sensor_ids.value : [],
-        face_mode: 'per_point_two_face', setup_id: '', schedule: { enabled: false } }
+        face_mode: 'per_point_two_face',
+        setup_id: is_kolida_cycle.value ? create_device_id.value : '', schedule: { enabled: false } }
     } else if (props.section === 'points') {
       entry = { id: create_id.value.trim(), numeric_id: Math.max(0, ...entries.value.map((item) => Number(item.value.numeric_id) || 0)) + 1,
         name: create_name.value.trim(), learn_only: true, reflector_height_m: 0, targetHeight: 0, lens_shift_mm: 0 }
@@ -378,6 +406,7 @@ async function create_entry(): Promise<void> {
   error.value = ''
   message.value = ''
   try {
+    if (props.section === 'cycles') await validate_cycle_device(entry)
     const result = props.section === 'devices'
       ? await create_station_device_config(station_connection.value, entry)
       : await create_station_config_entry(station_connection.value, props.section as 'cycles' | 'points' | 'setups', entry)
@@ -418,7 +447,6 @@ async function execute_delete(section: 'devices' | 'points' | 'cycles' | 'setups
       delete_dialog_open.value = false
       delete_target.value = null
       await load()
-      selected.value = null
       saving.value = false
       return
     } else if (section === 'points') {
@@ -516,6 +544,9 @@ async function load(): Promise<void> {
 }
 
 function make_patch(path: string, value: unknown): Record<string, unknown> {
+  if (path === 'options.kolida_serial' && (typeof value !== 'string' || !/^[0-9]+$/.test(value))) {
+    throw new Error('Серийный номер Kolida должен состоять из цифр.')
+  }
   const parts = path.split('.').map((part) => part.trim())
   if (!parts.length || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
     throw new Error('Укажите корректный путь поля, например options.initialize.')
@@ -555,6 +586,18 @@ function stage_current_field(): void {
     error.value = ''
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Не удалось добавить поле.' }
 }
+async function validate_cycle_device(cycle: Record<string, unknown>): Promise<void> {
+  if (cycle.cycle_type === 'sensors' || !cycle.device_id) return
+  const devices = await read_station_devices(station_connection.value)
+  const device = devices.find(item => item.id === cycle.device_id)
+  if (!device || !is_kolida_device(device) || cycle.enabled === false) return
+  const [points, setups] = await Promise.all([
+    read_station_points(station_connection.value), read_station_setups(station_connection.value),
+  ])
+  const issue = get_kolida_cycle_error(device, cycle, points, setups)
+  if (issue) throw new Error(issue)
+}
+
 async function apply_pending_patch(): Promise<void> {
   if (!selected.value || !Object.keys(pending_patch.value).length || saving.value) return
   if (props.section === 'points' && pending_patch.value.learn_only === false) {
@@ -569,6 +612,9 @@ async function apply_pending_patch(): Promise<void> {
   }
   saving.value = true; error.value = ''; message.value = ''
   try {
+    if (props.section === 'cycles' && pending_patch.value.enabled !== false) {
+      await validate_cycle_device({ ...selected.value.value, ...pending_patch.value })
+    }
     const result = await patch_station_config(station_connection.value, props.section, pending_patch.value, is_collection.value ? selected.value.id : undefined)
     if (result !== undefined) { const safe = redact_secrets(result); output_result.value = safe; publish_station_output(`PATCH ${props.section}/${selected.value.id}`, safe) }
     pending_patch.value = {}; await load(); message.value = 'Пакет изменений сохранён станцией.'
@@ -636,6 +682,9 @@ async function save(): Promise<void> {
   error.value = ''
   message.value = ''
   try {
+    if (props.section === 'cycles' && patch.enabled !== false) {
+      await validate_cycle_device({ ...selected.value.value, ...patch })
+    }
     const result = await patch_station_config(
       station_connection.value, props.section, patch,
       is_collection.value ? selected.value.id : undefined,
@@ -794,7 +843,10 @@ onMounted(load)
                 {{ driver_catalog_error || 'В реестре Field_Node нет драйверов этой категории.' }}
               </small>
             </label>
-            <label><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
+            <label v-if="is_creating_kolida"><span class="field-label">Серийный номер KTS-591 · последовательный порт</span>
+              <input v-model.trim="kolida_serial" inputmode="numeric" autocomplete="off" required />
+            </label>
+            <label v-else><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
             <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>
@@ -803,6 +855,8 @@ onMounted(load)
             <label><span class="field-label">Тип цикла</span><select v-model="create_cycle_type"><option value="leica">Тахеометр</option><option value="sensors">Датчики</option></select></label>
             <label><span class="field-label">Интервал, секунд</span><input v-model="create_interval" type="number" min="1" step="1" /></label>
             <label v-if="create_cycle_type === 'leica'"><span class="field-label">Тахеометр</span><CompactSelect v-model="create_device_id" :options="create_devices.filter(d => ['tps','leica','total_station'].includes(String(d.kind ?? '').toLowerCase())).map(d => ({ value: String(d.id ?? ''), label: String(d.name ?? d.id ?? '') }))" placeholder="Выберите тахеометр" /></label>
+            <p v-if="is_kolida_cycle" class="notice">KTS-591 · стояние {{ create_device_id }}.
+              Для запуска обучите все пункты.</p>
             <label v-if="create_cycle_type === 'sensors'"><span class="field-label">Датчики (ID через запятую)</span><input :value="create_sensor_ids.join(', ')" @input="create_sensor_ids = ($event.target as HTMLInputElement).value.split(',').map(v => v.trim()).filter(Boolean)" placeholder="sensor-01, sensor-02" /></label>
             <div v-if="create_cycle_type === 'leica'" class="create-check-list"><span class="field-label">Точки цикла</span><label v-for="point in create_points" :key="String(point.id)" class="create-check"><input v-model="create_point_ids" type="checkbox" :value="String(point.id)" /> {{ point.name ?? point.id }}</label><p v-if="!create_points.length" class="muted">Сначала добавьте хотя бы одну контрольную точку.</p></div>
             <label class="boolean-editor"><input v-model="create_enabled" type="checkbox" /> Включить цикл сразу после создания</label>
