@@ -549,25 +549,6 @@ public final class PreviewActivity extends Activity {
             String action = request.optString("action", "");
             JSONObject payload = request.optJSONObject("payload");
             if (payload == null) payload = new JSONObject();
-            if (action.startsWith("kolida_")) {
-                Object sequence = payload.opt("sequence");
-                Object device_id = payload.opt("device_id");
-                if (request.length() != 2 || !(device_id instanceof String)
-                        || !((String) device_id).matches("[A-Za-z0-9._~-]{1,128}")
-                        || (!(sequence instanceof Integer) && !(sequence instanceof Long))
-                        || ((Number) sequence).longValue() < 1
-                        || ((Number) sequence).longValue() > 9007199254740991L) return false;
-                if ("kolida_step".equals(action)) {
-                    Object step = payload.opt("step_deg");
-                    Object direction = payload.opt("direction");
-                    return payload.length() == 4 && direction instanceof String
-                            && ((String) direction).matches("left|right|up|down")
-                            && step instanceof Number && ((Number) step).doubleValue() > 0
-                            && ((Number) step).doubleValue() < 360;
-                }
-                return payload.length() == 2 && ("kolida_atr".equals(action)
-                        || "kolida_park".equals(action) || "kolida_distance".equals(action) || "kolida_stop".equals(action));
-            }
             if ("status".equals(action) || "system_info".equals(action)
                     || "devices".equals(action) || "cycles".equals(action)
                     || "connection".equals(action) || "queue".equals(action)

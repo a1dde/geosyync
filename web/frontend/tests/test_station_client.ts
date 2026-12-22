@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  verify_kolida_device,
   clear_station_connection,
   discover_local_stations,
   discover_station,
@@ -555,5 +556,25 @@ describe('station API client', () => {
 
     await expect(discover_local_stations()).resolves.toEqual(stations)
     expect(discover).toHaveBeenCalledWith(expect.stringMatching(/^station-\d+$/))
+  })
+})
+
+describe('KTS-591 recovery', () => {
+  it.each([
+    [false, false, false],
+    [true, true, false],
+    [true, false, true],
+  ])('checkpoint %s, stop required %s, allow verification %s', async (checkpoint, stop, allowed) => {
+    const device = { id: 'k', name: 'K', kind: 'tps', driver: 'kolida_kts591', enabled: true,
+      options: { kolida_serial: '123' } }
+    const session = { device_id: 'k', driver: device.driver, face_modes: ['face_i'],
+      kolida_pending: 'observation', recovery_available: checkpoint, motion_stop_required: stop }
+    const fetch = vi.fn().mockResolvedValueOnce(respond([device]))
+      .mockResolvedValueOnce(respond({ leica_sessions: { k: session } }))
+    vi.stubGlobal('fetch', fetch)
+    const check = verify_kolida_device(CONNECTION, 'k', '123')
+    if (allowed) await expect(check).resolves.toBeUndefined()
+    else await expect(check).rejects.toThrow('Предыдущая операция')
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 })

@@ -1,11 +1,6 @@
 export type StationConfigSection = 'station' | 'connection' | 'wifi' | 'devices' | 'points' | 'setups' | 'cycles'
 
-export type KolidaCommand =
-  | { action: 'kolida_step'; direction: 'left' | 'right' | 'up' | 'down'; step_deg: number }
-  | { action: 'kolida_atr' | 'kolida_distance' | 'kolida_park' | 'kolida_stop' }
-
 export type StationCommandAction =
-  | KolidaCommand['action']
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
   | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
   | 'patch_config' | 'update_config_section' | 'update_device_config'
@@ -401,19 +396,6 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   if (typeof body.action !== 'string') return false
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
-  if (body.action.startsWith('kolida_')) {
-    const { device_id, sequence, direction, step_deg } = body.payload
-    if (Object.keys(body).length !== 2 || typeof device_id !== 'string'
-      || !/^[A-Za-z0-9._~-]{1,128}$/.test(device_id)
-      || typeof sequence !== 'number' || !Number.isSafeInteger(sequence) || sequence < 1) return false
-    const count = Object.keys(body.payload).length
-    if (body.action === 'kolida_step') {
-      return count === 4 && typeof direction === 'string'
-        && ['left', 'right', 'up', 'down'].includes(direction)
-        && typeof step_deg === 'number' && step_deg > 0 && step_deg < 360
-    }
-    return count === 2 && ['kolida_atr', 'kolida_distance', 'kolida_park', 'kolida_stop'].includes(body.action)
-  }
   if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
   if (body.action === 'delete_config_entry') return ['devices','points','cycles','setups'].includes(String(body.payload.section))
     && typeof body.payload.item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.item_id)
@@ -582,8 +564,7 @@ export async function station_request<T>(
   try {
     response = await fetch(request_url, {
       method,
-      ...(method === 'POST' && (api_path.startsWith('/tps/') || api_path.startsWith('/cycles/')
-        || (_is_record(options.body) && String(options.body.action).startsWith('kolida_')))
+      ...(method === 'POST' && (api_path.startsWith('/tps/') || api_path.startsWith('/cycles/'))
         ? { redirect: 'error' as const, cache: 'no-store' as const } : {}),
       ...(method === 'GET' && ['/status', '/config/devices', '/config/points', '/config/setups', '/config/cycles'].includes(api_path)
         ? { cache: 'no-store' as const } : {}),
@@ -732,10 +713,9 @@ export function get_kolida_cycle_error(
   return missing.length ? 'Сначала выполните Learn для пунктов ' + missing.join(', ') : ''
 }
 
-export async function read_kolida_sequence(
+export async function verify_kolida_device(
   connection: StationConnection, device_id: string, serial: string,
-  operation: 'manual' | 'learn' | 'measure' | 'cycle' = 'manual',
-): Promise<number> {
+): Promise<void> {
   const devices = await read_station_devices(connection)
   const matches = devices.filter(item => item.id === device_id)
   const device = matches[0]
@@ -746,36 +726,15 @@ export async function read_kolida_sequence(
   const { leica_sessions } = await read_station_status(connection)
   const session = _is_record(leica_sessions) ? leica_sessions[device_id] : null
   if (!_is_record(session) || session.driver !== 'kolida_kts591' || session.device_id !== device_id
-    || session.available === false || typeof session.next_sequence !== 'number'
-    || !Number.isSafeInteger(session.next_sequence) || session.next_sequence < 1) {
-    throw new Error('Станция не подтвердила активный драйвер KTS-591 и номер команды.')
+    || session.available === false) {
+    throw new Error('Станция не подтвердила активный драйвер KTS-591.')
   }
-  if (session.kolida_pending || session.motion_stop_required) {
+  if ((session.kolida_pending && session.recovery_available !== true) || session.motion_stop_required) {
     throw new Error('Предыдущая операция не подтверждена. Проверьте прибор и журнал станции.')
   }
-  if (operation !== 'manual' && (!Array.isArray(session.face_modes) || !session.face_modes.includes('face_i'))) {
+  if ((!Array.isArray(session.face_modes) || !session.face_modes.includes('face_i'))) {
     throw new Error('Драйвер станции не подтвердил поддержку измерений на круге I.')
   }
-  return session.next_sequence
-}
-
-export async function execute_kolida_command(
-  connection: StationConnection, device_id: string, sequence: number, command: KolidaCommand,
-): Promise<Record<string, unknown>> {
-  const { action, ...params } = command
-  const response = await run_station_command(connection, action, { device_id, sequence, ...params })
-  const result = _is_record(response) && response.ok === true ? response.result : null
-  if (!_is_record(result) || result.ok !== true || result.device_id !== device_id || result.sequence !== sequence
-    || (action === 'kolida_distance' && (typeof result.slope_distance_m !== 'number'
-      || !Number.isFinite(result.slope_distance_m) || result.slope_distance_m <= 0))
-    || (action === 'kolida_step' && (!Array.isArray(result.error_arcsec) || result.error_arcsec.length !== 2
-      || !result.error_arcsec.every(Number.isFinite) || Math.hypot(...result.error_arcsec) > 2))
-    || (action === 'kolida_park' && result.parked_downward !== true)
-    || (action === 'kolida_atr' && result.centering_verified !== false)
-    || (action === 'kolida_stop' && (result.acknowledged !== true || result.stop_confirmed !== false))) {
-    throw new Error('Некорректный ответ KTS-591.')
-  }
-  return result
 }
 
 export async function read_station_points(connection: StationConnection): Promise<StationPoint[]> {
