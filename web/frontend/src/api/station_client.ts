@@ -3,7 +3,7 @@ export type StationConfigSection = 'station' | 'connection' | 'wifi' | 'devices'
 export type StationCommandAction =
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
   | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
-  | 'patch_config' | 'update_config_section' | 'update_device_config'
+  | 'patch_config' | 'update_config_section' | 'update_device_config' | 'add_config_entry'
   | 'delete_measurements' | 'clear_logs' | 'delete_config_entry' | 'reset_config'
 
 export type StationConnection = {
@@ -365,7 +365,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       `${STATION_API_PREFIX}/sensors/drivers`, `${STATION_API_PREFIX}/devices/drivers`,
       `${STATION_API_PREFIX}/config/schema`,
     ].includes(path) || config_section.test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/config/(?:points|cycles|setups)/${encoded_id}/references$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|cycles|setups)/${encoded_id}/references$`).test(path)
       || recent_data.test(path)
   }
   if (method === 'PATCH') {
@@ -397,6 +397,8 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
   if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
+  if (body.action === 'add_config_entry') return ['cycles', 'points', 'setups'].includes(String(body.payload.section))
+    && _is_record(body.payload.entry) && Object.keys(body.payload.entry).length > 0
   if (body.action === 'delete_config_entry') return ['devices','points','cycles','setups'].includes(String(body.payload.section))
     && typeof body.payload.item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.item_id)
   if (body.action === 'reset_config') return ['points','cycles','setups','all'].includes(String(body.payload.section))
@@ -951,6 +953,12 @@ export async function create_station_config_entry(
   section: Extract<StationConfigSection, 'cycles' | 'points' | 'setups'>,
   entry: Record<string, unknown>,
 ): Promise<unknown> {
+  // Android uses the same Field_Node command contract as the browser API,
+  // routed through the restricted native bridge. Field_Node remains the sole
+  // owner of validation and persistence for configuration entries.
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'add_config_entry', { section, entry })
+  }
   return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`, {
     method: 'POST', body: entry,
   })
@@ -1103,6 +1111,38 @@ function _validate_station_id(value: string, label: string): string {
     throw new Error(`${label} содержит неподдерживаемые символы.`)
   }
   return encodeURIComponent(value)
+}
+
+export async function aim_station_telescope(
+  connection: StationConnection,
+  device_id: string,
+  horizontal_delta_deg: number,
+  vertical_delta_deg: number,
+): Promise<{ ok: true; result: Record<string, unknown> }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  if (!Number.isFinite(horizontal_delta_deg) || !Number.isFinite(vertical_delta_deg)
+    || Math.abs(horizontal_delta_deg) > 5 || Math.abs(vertical_delta_deg) > 5
+    || (horizontal_delta_deg === 0 && vertical_delta_deg === 0)) {
+    throw new Error('Недопустимый шаг управления тахеометром.')
+  }
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/aim`, {
+    method: 'POST',
+    body: { horizontal_delta_deg, vertical_delta_deg },
+  })
+}
+
+export async function activate_station_telescope(
+  connection: StationConnection, device_id: string,
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/activate`, { method: 'POST' })
+}
+
+export async function park_station_telescope(
+  connection: StationConnection, device_id: string,
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/park`, { method: 'POST' })
 }
 
 export async function learn_station_point(

@@ -16,6 +16,8 @@ import {
   run_station_command,
   patch_station_config,
   create_station_device_config,
+  create_station_config_entry,
+  delete_station_config_entry,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -438,6 +440,39 @@ describe('station API client', () => {
     )
     expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'POST' })
     expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toEqual(device)
+  })
+
+  it('creates a configuration entry through the restricted command contract on Android bridge', async () => {
+    const entry = { id: 'cycle-android', name: 'Android cycle', cycle_type: 'leica', enabled: true }
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      expect(method).toBe('POST')
+      expect(path).toBe('/command')
+      expect(JSON.parse(body)).toEqual({ action: 'add_config_entry', payload: { section: 'cycles', entry } })
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: { created: true } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await create_station_config_entry(CONNECTION, 'cycles', entry)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows device reference reads and device deletion through the Android bridge', async () => {
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      if (method === 'GET') {
+        expect(path).toBe('/config/devices/sensor-01/references')
+        expect(body).toBe('')
+      } else {
+        expect(method).toBe('POST')
+        expect(path).toBe('/command')
+        expect(JSON.parse(body)).toEqual({ action: 'delete_config_entry', payload: { section: 'devices', item_id: 'sensor-01' } })
+      }
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: { references: [] } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await station_request(CONNECTION, '/api/v1/config/devices/sensor-01/references')
+    await delete_station_config_entry(CONNECTION, 'devices', 'sensor-01')
+    expect(request).toHaveBeenCalledTimes(2)
   })
 
   it('creates a device through the restricted command contract on Android bridge', async () => {

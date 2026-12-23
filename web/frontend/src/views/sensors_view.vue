@@ -16,7 +16,11 @@ import { use_resource } from '@/composables/use_resource'
 import { use_session_selection } from '@/composables/use_session_selection'
 import { use_instrument_action } from '@/composables/use_instrument_action'
 import { station_connected, station_connection } from '@/api/station_session'
-import { read_station_sensor_drivers } from '@/api/station_client'
+import {
+  activate_station_telescope, aim_station_telescope, park_station_telescope,
+  read_station_devices, read_station_sensor_drivers,
+  type StationDevice,
+} from '@/api/station_client' 
 import { format_channel_label, format_connection_label, format_instrument_field_label } from '@/domain/operator_text'
 
 const props = withDefaults(defineProps<{ kind?: 'tps' | 'sensor' }>(), { kind: 'tps' })
@@ -172,6 +176,13 @@ const tps_stations = use_resource(() => api.tps_stations(), [] as TpsStation[])
 // Active / default state kept by the Qt-free sensor catalogue (/api/core).
 const catalogue = use_resource(() => api.core_sensors(), { tps: [], stream: [] } as CoreSensors)
 const catalogue_error = ref('')
+const station_tps_devices = ref<StationDevice[]>([])
+const station_tps_device_id = ref('')
+const tps_control_step = ref('1')
+const tps_control_message = ref('')
+const tps_control_error = ref('')
+const tps_control_running = ref(false)
+const tps_control_last_angles = ref<number[] | null>(null)
 const points = use_resource(() => api.points({ limit: 1000, order_by: 'name' }), [] as Point[])
 const point_statuses = use_resource(() => api.point_statuses({ limit: 100 }), [] as PointStatus[])
 const cycles = use_resource(() => api.measurement_cycles({ limit: 1000, descending: true }), [] as MeasurementCycle[])
@@ -215,6 +226,13 @@ const tps_rows = computed(() =>
   })),
 )
 const selected_tps = computed(() => tps_stations.data.value.find((station) => station.id === selected_tps_id.value) ?? null)
+const field_node_tps_devices = computed(() =>
+  station_tps_devices.value.filter((device) =>
+    device.enabled && ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase())),
+)
+const selected_field_node_tps = computed(() =>
+  field_node_tps_devices.value.find((device) => device.id === station_tps_device_id.value) ?? null,
+)
 const fixed_status_ids = computed(() => new Set(
   point_statuses.data.value
     .filter((status) => status.name.trim().toLowerCase() === 'fixed')
@@ -955,8 +973,62 @@ async function check_tps_motion(): Promise<void> {
   }
 }
 
+async function reload_station_tps_devices(): Promise<void> {
+  if (!station_connected.value || !station_connection.value.token.trim()) {
+    station_tps_devices.value = []
+    station_tps_device_id.value = ''
+    return
+  }
+  try {
+    station_tps_devices.value = await read_station_devices(station_connection.value)
+    if (!field_node_tps_devices.value.some((device) => device.id === station_tps_device_id.value)) {
+      station_tps_device_id.value = field_node_tps_devices.value[0]?.id ?? ''
+    }
+  } catch (cause) {
+    tps_control_error.value = cause instanceof Error ? cause.message : 'Не удалось получить список тахеометров Field_Node.'
+  }
+}
+
+async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'activate' | 'park'): Promise<void> {
+  const device = selected_field_node_tps.value
+  if (!device || !station_connected.value || tps_control_running.value) return
+  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  tps_control_running.value = true
+  try {
+    const step = Number(tps_control_step.value)
+    const result = await run_instrument_action(async () => {
+      if (operation === 'activate') {
+        return activate_station_telescope(station_connection.value, device.id)
+      }
+      if (operation === 'park') {
+        return park_station_telescope(station_connection.value, device.id)
+      }
+      const horizontal = operation === 'left' ? -step : operation === 'right' ? step : 0
+      const vertical = operation === 'up' ? -step : operation === 'down' ? step : 0
+      return aim_station_telescope(station_connection.value, device.id, horizontal, vertical)
+    })
+    if (result && selected_field_node_tps.value?.id === device.id) {
+      const payload = result as { result?: { after_rad?: number[]; parked_downward?: boolean } }
+      if (Array.isArray(payload?.result?.after_rad)) tps_control_last_angles.value = payload.result.after_rad
+      tps_control_message.value = operation === 'park'
+        ? 'Команда парковки выполнена.'
+        : operation === 'activate' ? 'Команда активации выполнена.'
+          : 'Команда перемещения отправлена; ответ прибора получен.'
+    }
+  } catch (cause) {
+    tps_control_error.value = cause instanceof Error ? cause.message : 'Не удалось управлять тахеометром.'
+  } finally {
+    tps_control_running.value = false
+  }
+}
+
+watch(station_connected, () => { void reload_station_tps_devices() })
+
 onMounted(async () => {
   void catalogue.reload()
+  void reload_station_tps_devices()
   await Promise.all([connections.reload(), points.reload(), point_statuses.reload(), sensors.reload(), sensor_drivers.reload(), tps_stations.reload(), cycles.reload()])
 })
 </script>
@@ -1074,6 +1146,49 @@ onMounted(async () => {
           <dt>Ориентирование</dt>
           <dd>{{ selected_tps.zerodir == null ? 'Требуется' : 'Выполнено' }}</dd>
         </dl>
+        <section v-if="station_connected" class="tps-remote-control" aria-labelledby="tps-remote-title">
+          <h3 id="tps-remote-title">Управление тахеометром</h3>
+          <label class="wide">
+            <span class="field-label">Прибор Field_Node</span>
+            <select v-model="station_tps_device_id" :disabled="tps_control_running">
+              <option value="">Выберите тахеометр</option>
+              <option v-for="device in field_node_tps_devices" :key="device.id" :value="device.id">
+                {{ device.name }} · {{ device.id }}
+              </option>
+            </select>
+          </label>
+          <label>
+            <span class="field-label">Шаг поворота</span>
+            <select v-model="tps_control_step" :disabled="tps_control_running">
+              <option value="0.1">0,1°</option>
+              <option value="1">1°</option>
+              <option value="5">5°</option>
+            </select>
+          </label>
+          <div class="tps-remote-pad" aria-label="Пошаговое управление направлением">
+            <span></span>
+            <button class="btn" type="button" :disabled="!selected_field_node_tps || tps_control_running" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button>
+            <span></span>
+            <button class="btn" type="button" :disabled="!selected_field_node_tps || tps_control_running" aria-label="Поворот влево" @click="run_tps_control('left')">◀</button>
+            <span class="tps-remote-center">ПУЛЬТ</span>
+            <button class="btn" type="button" :disabled="!selected_field_node_tps || tps_control_running" aria-label="Поворот вправо" @click="run_tps_control('right')">▶</button>
+            <span></span>
+            <button class="btn" type="button" :disabled="!selected_field_node_tps || tps_control_running" aria-label="Наклон вниз" @click="run_tps_control('down')">▼</button>
+            <span></span>
+          </div>
+          <div class="actions">
+            <button class="btn" type="button" :disabled="!selected_field_node_tps || tps_control_running" @click="run_tps_control('activate')">Активировать</button>
+            <button class="btn btn-danger" type="button" :disabled="!selected_field_node_tps || tps_control_running" @click="run_tps_control('park')">Парковка</button>
+          </div>
+          <p v-if="tps_control_running" class="hint" role="status">Ожидание ответа тахеометра…</p>
+          <p v-if="tps_control_message" class="notice" role="status">{{ tps_control_message }}</p>
+          <p v-if="tps_control_error" class="notice notice-error" role="alert">{{ tps_control_error }}</p>
+          <dl v-if="tps_control_last_angles" class="channel-readings">
+            <div><dt>Hz, рад</dt><dd class="numeric">{{ tps_control_last_angles[0].toFixed(6) }}</dd></div>
+            <div><dt>V, рад</dt><dd class="numeric">{{ tps_control_last_angles[1].toFixed(6) }}</dd></div>
+          </dl>
+          <p v-if="!field_node_tps_devices.length" class="hint">В Field_Node не найдено включённых тахеометров.</p>
+        </section>
         <div class="actions station-setup">
           <button class="btn" :disabled="!selected_tps_connection || is_instrument_action_running"
                   @click="open_connection_editor(selected_tps.connection)">Настроить подключение</button>
@@ -1299,6 +1414,13 @@ h2 {
 }
 
 .station-actions { padding: 12px; }
+.tps-remote-control { margin: 14px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; display: grid; gap: 10px; }
+.tps-remote-control h3 { margin: 0; font-size: 15px; }
+.tps-remote-control select { width: 100%; }
+.tps-remote-pad { display: grid; grid-template-columns: repeat(3, minmax(48px, 1fr)); gap: 8px; max-width: 260px; margin: 0 auto; align-items: center; }
+.tps-remote-pad .btn { min-height: 52px; font-size: 20px; touch-action: manipulation; }
+.tps-remote-center { text-align: center; font-size: 10px; font-weight: 700; color: var(--text-secondary); letter-spacing: .08em; }
+.tps-remote-control .btn-danger { background: var(--danger, #a83232); color: white; }
 .station-context { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 .station-context dt { color: var(--text-secondary); }
 .station-context dd { margin: 0; }

@@ -520,7 +520,7 @@ public final class PreviewActivity extends Activity {
                 || "/config/connection".equals(api_route)
                 || "/config/wifi".equals(api_route)
                 || "/config/schema".equals(api_route)
-                || api_route.matches("/config/(points|cycles|setups)/[A-Za-z0-9._~-]{1,128}/references")
+                || api_route.matches("/config/(devices|points|cycles|setups)/[A-Za-z0-9._~-]{1,128}/references")
                 || "/devices/discovered".equals(api_route)
                 || "/sensors/drivers".equals(api_route)
                 || "/devices/drivers".equals(api_route));
@@ -529,7 +529,7 @@ public final class PreviewActivity extends Activity {
                 || api_route.matches("/config/reset/(points|cycles|setups|all)")
                 || ("/command".equals(api_route) && is_allowed_station_command(body)));
         boolean allowed_delete = "DELETE".equals(method)
-            && api_route.matches("/config/(points|cycles|setups)/[A-Za-z0-9._~-]{1,128}");
+            && api_route.matches("/config/(devices|points|cycles|setups)/[A-Za-z0-9._~-]{1,128}");
         boolean allowed_patch = "PATCH".equals(method)
             && (api_route.matches("/config/(station|connection|wifi|setups)")
                 || api_route.matches("/config/(devices|points|setups|cycles)/[A-Za-z0-9._~-]{1,128}"));
@@ -559,10 +559,16 @@ public final class PreviewActivity extends Activity {
             if ("delete_measurements".equals(action) || "clear_logs".equals(action)) {
                 return payload.length() == 0;
             }
+            if ("add_config_entry".equals(action)) {
+                String section = payload.optString("section", "");
+                JSONObject entry = payload.optJSONObject("entry");
+                return ("points".equals(section) || "cycles".equals(section) || "setups".equals(section))
+                    && entry != null && entry.length() > 0;
+            }
             if ("delete_config_entry".equals(action)) {
                 String section = payload.optString("section", "");
                 String itemId = payload.optString("item_id", "");
-                return ("points".equals(section) || "cycles".equals(section) || "setups".equals(section))
+                return ("devices".equals(section) || "points".equals(section) || "cycles".equals(section) || "setups".equals(section))
                     && itemId.matches("[A-Za-z0-9._~-]{1,128}") && !".".equals(itemId) && !"..".equals(itemId);
             }
             if ("reset_config".equals(action)) {
@@ -599,7 +605,7 @@ public final class PreviewActivity extends Activity {
     }
 
     private static boolean is_tps_operation_path(String path) throws Exception {
-        Matcher matcher = Pattern.compile("/tps/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/(learn|measure)")
+        Matcher matcher = Pattern.compile("/tps/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/(learn|measure|activate|park|aim)")
             .matcher(path);
         if (!matcher.matches()) return false;
         String device_id = URLDecoder.decode(matcher.group(1), "UTF-8");
