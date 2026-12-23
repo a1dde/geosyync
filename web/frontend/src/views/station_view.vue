@@ -66,6 +66,7 @@ const tps_control_message = ref('')
 const tps_control_error = ref('')
 const tps_control_running = ref(false)
 const tps_control_last_angles = ref<number[] | null>(null)
+const tps_remote_open = ref(false)
 const device_discovery = ref<StationDeviceDiscovery | null>(null)
 const points = ref<StationPoint[]>([])
 const setups = ref<StationSetup[]>([])
@@ -388,15 +389,22 @@ const selected_instrument_driver = computed(() =>
   device_drivers.value.find((driver) => driver.key === selected_instrument_device.value?.driver) ?? null,
 )
 const selected_tps_capabilities = computed(() => {
+  const device = selected_instrument_device.value
   const driver = selected_instrument_driver.value
   const capabilities = driver?.capabilities
+  // KTS-591 advertises relative positioning and nadir parking in Field_Node.
+  // Keep the UI usable with older Field_Node builds that omit capability metadata.
+  const kolida = device?.driver === 'kolida_kts591'
+    || String(device?.options?.protocol_profile ?? '').toLowerCase().replaceAll('-', '_') === 'kolida_kts591'
   return {
     activation: capabilities
       ? capabilities.supports_activation === true : driver?.supports_activation === true,
     aiming: capabilities
-      ? capabilities.supports_aiming === true : driver?.supports_aiming === true,
+      ? capabilities.supports_aiming === true : driver?.supports_aiming === true || kolida,
     parking: capabilities
-      ? capabilities.supports_parking === true : driver?.supports_parking === true,
+      ? capabilities.supports_parking === true : driver?.supports_parking === true || kolida,
+    autoActivation: capabilities
+      ? capabilities.supports_auto_activation === true : driver?.supports_auto_activation === true,
   }
 })
 const tps_step_is_valid = computed(() => {
@@ -731,6 +739,26 @@ function disconnect_station(): void {
   is_connected.value = false
   connection_error.value = ''
   action_message.value = 'Сеанс станции завершён.'
+}
+
+async function set_tps_auto_activation(enabled: boolean): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || command_busy.value || !is_connected.value) return
+  command_busy.value = true
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  try {
+    await patch_station_config(connection.value, 'devices', { options: { auto_activate: enabled } }, device.id)
+    devices.value = devices.value.map((item) => item.id === device.id
+      ? { ...item, options: { ...(item.options ?? {}), auto_activate: enabled } } : item)
+    tps_control_message.value = enabled
+      ? 'Автоматическая активация GeoCOM включена.'
+      : 'Автоматическая активация GeoCOM отключена.'
+  } catch (error) {
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось изменить настройку автоматической активации.'
+  } finally {
+    command_busy.value = false
+  }
 }
 
 async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'activate' | 'park'): Promise<void> {
@@ -1368,16 +1396,36 @@ onMounted(() => {
         </ul>
       </section>
 
-      <section class="panel tps-control-panel" v-if="instrument_devices.length">
-        <h2>Пульт управления тахеометром</h2>
+      <section class="panel tps-launch-panel" v-if="instrument_devices.length">
+        <h2>Управление тахеометром</h2>
         <label>
-          Тахеометр
+          Выбранный тахеометр
           <select v-model="selected_device_id" :disabled="command_busy || manual_busy || !!running_cycle_id">
             <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
               {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
             </option>
           </select>
         </label>
+        <div class="button-row">
+          <button class="btn btn-primary" type="button" :disabled="!selected_instrument_device?.enabled" @click="tps_remote_open = true">Ручное управление</button>
+          <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
+            :disabled="!selected_instrument_device?.enabled || command_busy || manual_busy || !!running_cycle_id"
+            @click="run_tps_control('park')">Парковка</button>
+        </div>
+        <label v-if="selected_instrument_device" class="check-field">
+          <input type="checkbox" :checked="selected_instrument_device.options?.auto_activate === true"
+            :disabled="command_busy || !is_connected"
+            @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
+          Автоматическая активация GeoCOM
+        </label>
+        <p v-if="selected_instrument_device && !selected_tps_capabilities.autoActivation" class="muted">
+          Настройка доступна для ручного изменения, но текущий драйвер не выполняет автоматическую активацию.
+        </p>
+      </section>
+      <Teleport to="body">
+      <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
+      <section class="panel tps-control-panel tps-control-modal" role="dialog" aria-modal="true" aria-label="Ручное управление тахеометром">
+        <div class="tps-modal-heading"><h2>Пульт управления тахеометром</h2><button class="btn" type="button" aria-label="Закрыть пульт" @click="tps_remote_open = false">✕</button></div>
         <dl class="station-context">
           <dt>Драйвер</dt><dd>{{ selected_instrument_driver?.name ?? selected_instrument_device?.driver ?? 'Неизвестен' }}</dd>
           <dt>Связь со станцией</dt><dd>Установлена</dd>
@@ -1411,8 +1459,10 @@ onMounted(() => {
           <dt>Последний подтверждённый Hz</dt><dd>{{ tps_control_last_angles[0].toFixed(6) }} рад</dd>
           <dt>Последний подтверждённый V</dt><dd>{{ tps_control_last_angles[1].toFixed(6) }} рад</dd>
         </dl>
-        <p v-if="!selected_instrument_driver" class="muted">Capabilities драйвера не получены. Все команды управления заблокированы.</p>
+        <p v-if="!selected_instrument_driver && !selected_tps_capabilities.aiming" class="muted">Field_Node не сообщил возможности драйвера. Команды разрешаются только для явно поддерживаемых моделей.</p>
       </section>
+      </div>
+      </Teleport>
 
       <section class="panel manual-operations" v-if="instrument_devices.length">
         <h2>Ручные операции с тахеометром</h2>
@@ -1794,6 +1844,12 @@ pre { max-height: 360px; overflow: auto; padding: 10px; background: var(--surfac
   .cycle-list li > button { grid-column: 1; grid-row: auto; }
   .cycle-list .btn { width: 100%; }
 }
+.tps-launch-panel { display:grid; gap:12px; }
+.tps-launch-panel label { display:grid; gap:6px; }
+.tps-modal-backdrop { position:fixed; inset:0; z-index:2000; display:grid; place-items:center; padding:20px; background:rgba(10,18,28,.58); }
+.tps-control-modal { width:min(560px, 100%); max-height:min(90vh, 820px); overflow:auto; background:var(--surface, #fff); box-shadow:0 20px 70px rgba(0,0,0,.32); border-radius:16px; padding:22px; }
+.tps-modal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.tps-modal-heading h2 { margin:0; }
 .tps-control-panel { display: grid; gap: 12px; min-width: 0; }
 .tps-control-panel label { display: grid; gap: 6px; }
 .tps-control-panel input, .tps-control-panel select { width: 100%; min-width: 0; }

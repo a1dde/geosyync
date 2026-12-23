@@ -8,6 +8,7 @@ import CompactSelect from '@/components/compact_select.vue'
 import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
   is_kolida_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
+  aim_station_telescope, park_station_telescope,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
@@ -79,6 +80,12 @@ const create_points = ref<Record<string, unknown>[]>([])
 const create_driver_catalog = ref<StationDeviceDriver[]>([])
 const create_drivers_loading = ref(false)
 const driver_catalog_error = ref('')
+const tps_remote_open = ref(false)
+const tps_step = ref('1')
+const tps_busy = ref(false)
+const tps_message = ref('')
+const tps_error = ref('')
+const tps_last_angles = ref<number[] | null>(null)
 
 type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
 type FieldOption = { path: string; label: string }
@@ -219,13 +226,78 @@ const available_patch_drivers = computed(() => create_driver_catalog.value
   .slice().sort((left, right) => left.name.localeCompare(right.name, 'ru')))
 const selected_patch_driver = computed(() =>
   available_patch_drivers.value.find((driver) => driver.key === editor_text.value) ?? null)
-const selected_driver_supports_auto_activate = computed(() => {
+const selected_tps_driver = computed(() => {
   const key = String(selected.value?.value.driver ?? '')
-  const driver = create_driver_catalog.value.find((item) => item.key === key)
-  return driver?.capabilities
-    ? driver.capabilities.supports_auto_activation === true
-    : driver?.supports_auto_activation === true
+  return create_driver_catalog.value.find((item) => item.key === key) ?? null
 })
+const selected_tps_is_kolida = computed(() => !!selected.value && is_kolida_device(selected.value.value))
+const selected_tps_capabilities = computed(() => {
+  const driver = selected_tps_driver.value
+  const caps = driver?.capabilities
+  const kolida = selected_tps_is_kolida.value
+  return {
+    aiming: caps ? caps.supports_aiming === true : driver?.supports_aiming === true || kolida,
+    parking: caps ? caps.supports_parking === true : driver?.supports_parking === true || kolida,
+    autoActivation: caps ? caps.supports_auto_activation === true : driver?.supports_auto_activation === true,
+  }
+})
+const selected_driver_supports_auto_activate = computed(() => selected_tps_capabilities.value.autoActivation)
+const tps_step_is_valid = computed(() => {
+  const step = Number(tps_step.value)
+  return Number.isFinite(step) && step >= 0.001 && step <= 5
+})
+
+async function set_tps_auto_activation(enabled: boolean): Promise<void> {
+  if (!selected.value || saving.value) return
+  saving.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    await patch_station_config(station_connection.value, 'devices', { options: { auto_activate: enabled } }, selected.value.id)
+    await load()
+    message.value = enabled ? 'Автоматическая активация GeoCOM включена.' : 'Автоматическая активация GeoCOM отключена.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось изменить автоматическую активацию GeoCOM.'
+  } finally { saving.value = false }
+}
+
+async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'park'): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value || saving.value) return
+  const aiming = operation !== 'park'
+  if (aiming && !selected_tps_capabilities.value.aiming) {
+    tps_error.value = 'Драйвер не объявляет поддержку позиционирования.'
+    return
+  }
+  if (operation === 'park' && !selected_tps_capabilities.value.parking) {
+    tps_error.value = 'Драйвер не объявляет поддержку парковки.'
+    return
+  }
+  const step = Number(tps_step.value)
+  if (aiming && (!Number.isFinite(step) || step < 0.001 || step > 5)) {
+    tps_error.value = 'Шаг должен быть в диапазоне от 0,001° до 5°.'
+    return
+  }
+  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  try {
+    const response = operation === 'park'
+      ? await park_station_telescope(station_connection.value, device.id)
+      : await aim_station_telescope(station_connection.value, device.id,
+        operation === 'left' ? -step : operation === 'right' ? step : 0,
+        operation === 'up' ? -step : operation === 'down' ? step : 0)
+    const payload = response as { ok?: boolean; result?: { ok?: boolean; verified?: boolean; after_rad?: number[]; parked_downward?: boolean } } | null
+    if (!payload || payload.ok !== true || payload.result?.ok !== true) throw new Error('Field_Node не подтвердил выполнение команды.')
+    if (operation === 'park' && payload.result.parked_downward !== true) throw new Error('Field_Node не подтвердил парковку.')
+    if (aiming && payload.result.verified !== true) throw new Error('Прибор не подтвердил достижение целевого угла.')
+    if (Array.isArray(payload.result.after_rad)) tps_last_angles.value = payload.result.after_rad
+    tps_message.value = operation === 'park' ? 'Парковка подтверждена Field_Node.' : `Позиционирование на шаг ${step}° выполнено и проверено.`
+  } catch (cause) {
+    tps_error.value = cause instanceof Error ? cause.message : 'Команда тахеометру не выполнена.'
+  } finally { tps_busy.value = false }
+}
 watch(create_device_kind, () => { create_driver.value = '' })
 
 
@@ -383,7 +455,7 @@ async function create_entry(): Promise<void> {
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
         options: {
           ...(is_creating_kolida.value ? { protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value, initialize: false, face_mode: 'face_i' } : {}),
-          auto_activate: selected_create_driver.value.supports_auto_activation === true && create_auto_activate.value,
+          auto_activate: create_auto_activate.value,
         } }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
@@ -748,6 +820,48 @@ onMounted(load)
       <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
       <p v-else-if="message" class="notice">{{ message }}</p>
       <p v-if="loading" class="muted">Загрузка конфигурации…</p>
+      <section v-if="!loading && section === 'devices' && device_kind === 'tps' && selected" class="panel tps-config-controls">
+        <div class="tps-config-heading">
+          <div><h2>Управление тахеометром</h2><p class="muted">{{ selected.label }} · {{ selected.id }}</p></div>
+          <button class="btn btn-primary" type="button" :disabled="selected.value.enabled !== true" @click="tps_remote_open = true">Ручное управление</button>
+        </div>
+        <div class="tps-config-actions">
+          <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
+            :disabled="selected.value.enabled !== true || tps_busy || saving" @click="run_tps_control('park')">Парковка</button>
+          <label class="boolean-editor">
+            <input type="checkbox" :checked="read_path(selected.value, 'options.auto_activate') === true"
+              :disabled="saving"
+              @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
+            Автоматическая активация GeoCOM
+          </label>
+          <span v-if="!selected_tps_capabilities.autoActivation" class="muted">
+            Предпочтение сохраняется, но текущий драйвер не выполняет автоматическую активацию.
+          </span>
+        </div>
+        <p v-if="tps_message" class="notice" role="status">{{ tps_message }}</p>
+        <p v-if="tps_error" class="notice notice-error" role="alert">{{ tps_error }}</p>
+      </section>
+      <Teleport to="body">
+        <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
+          <section class="panel tps-remote-modal" role="dialog" aria-modal="true" aria-label="Ручное управление тахеометром">
+            <header class="tps-modal-header"><div><h2>Пульт ручного управления</h2><p class="muted">{{ selected?.label }} · {{ selected?.id }} · {{ selected?.value.driver }}</p></div><button class="btn" type="button" aria-label="Закрыть пульт" @click="tps_remote_open = false">✕</button></header>
+            <label class="tps-step-field">Шаг поворота, градусы<input v-model="tps_step" type="number" min="0.001" max="5" step="0.001" :disabled="tps_busy" /></label>
+            <div class="tps-remote-pad" aria-label="Пульт поворота">
+              <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button><span></span>
+              <button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Поворот влево" @click="run_tps_control('left')">◀</button>
+              <span class="tps-pad-center">ШАГ</span>
+              <button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Поворот вправо" @click="run_tps_control('right')">▶</button>
+              <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вниз" @click="run_tps_control('down')">▼</button><span></span>
+            </div>
+            <button v-if="selected_tps_capabilities.parking" class="btn btn-danger tps-park-button" type="button" :disabled="tps_busy" @click="run_tps_control('park')">Парковка</button>
+            <p v-if="tps_busy" class="muted" role="status">Ожидание подтверждения от тахеометра…</p>
+            <p v-if="tps_message" class="notice" role="status">{{ tps_message }}</p>
+            <p v-if="tps_error" class="notice notice-error" role="alert">{{ tps_error }}</p>
+            <p v-if="tps_last_angles" class="muted">Последние подтверждённые углы: Hz {{ tps_last_angles[0].toFixed(6) }} рад · V {{ tps_last_angles[1].toFixed(6) }} рад</p>
+            <p v-if="!selected_tps_capabilities.aiming" class="notice notice-error">Этот драйвер не предоставляет позиционирование.</p>
+          </section>
+        </div>
+      </Teleport>
       <div v-if="!loading" class="config-layout">
         <section class="panel config-list">
           <h2 class="config-fixed-heading">Поля конфигурации</h2>
@@ -875,8 +989,7 @@ onMounted(load)
               <input v-model.trim="kolida_serial" inputmode="numeric" autocomplete="off" required />
             </label>
             <label v-else><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
-            <label v-if="selected_create_driver?.supports_auto_activation === true" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация прибора <small>Field_Node выполнит процедуру активации, предусмотренную выбранным драйвером, при подключении или инициализации.</small></label>
-            <p v-else-if="create_device_kind === 'tps' && create_driver" class="muted">Выбранный драйвер не объявляет поддержку автоматической активации. Leica GeoCOM-команды отправляться не будут.</p>
+            <label v-if="create_device_kind === 'tps'" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация GeoCOM <small>Настройка сохраняется независимо от драйвера. Автоматическое выполнение возможно только там, где оно реализовано драйвером.</small></label>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
             <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>
@@ -917,6 +1030,22 @@ onMounted(load)
 </template>
 
 <style scoped>
+
+.tps-config-controls { display:grid; gap:10px; margin-bottom:14px; }
+.tps-config-heading,.tps-modal-header { display:flex; align-items:center; justify-content:space-between; gap:14px; }
+.tps-config-heading h2,.tps-modal-header h2,.tps-modal-header p { margin:0; }
+.tps-config-actions { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.tps-config-controls .btn-danger,.tps-park-button { background:var(--danger,#a83232); color:#fff; }
+.tps-modal-backdrop { position:fixed; inset:0; z-index:2200; display:grid; place-items:center; padding:16px; background:rgba(8,16,26,.62); }
+.tps-remote-modal { width:min(520px,100%); max-height:90vh; overflow:auto; display:grid; gap:16px; padding:22px; border-radius:16px; background:var(--surface,#fff); box-shadow:0 24px 80px rgba(0,0,0,.35); }
+.tps-step-field { display:grid; gap:6px; }
+.tps-step-field input { width:100%; }
+.tps-remote-pad { display:grid; grid-template-columns:repeat(3,minmax(54px,1fr)); gap:10px; width:min(100%,290px); margin:0 auto; }
+.tps-remote-pad .btn { min-height:62px; font-size:22px; touch-action:manipulation; }
+.tps-pad-center { display:grid; place-items:center; font-size:11px; font-weight:700; color:var(--text-secondary); }
+.tps-park-button { width:100%; }
+@media(max-width:600px) { .tps-config-heading,.tps-modal-header { align-items:flex-start; } .tps-config-heading { flex-direction:column; } }
+
 .delete-confirm-backdrop { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:16px; background:rgba(0,0,0,.48); }
 .delete-confirm { width:min(520px,100%); display:grid; gap:12px; padding:20px; }
 .delete-confirm h2,.delete-confirm p { margin:0; }

@@ -71,3 +71,43 @@ describe('station config driver enum editor', () => {
     wrapper.unmount()
   })
 })
+
+describe('Kolida KTS-591 manual control', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    station_connected.value = true
+    station_connection.value = { base_url: 'http://127.0.0.1:8766', token: 'test-token' }
+    mocks.read_station_config_section.mockResolvedValue([{
+      id: 'kolida-01', kind: 'tps', name: 'Kolida KTS-591', enabled: true,
+      driver: 'kolida_kts591', options: { protocol_profile: 'kolida_kts591', kolida_serial: '168726', auto_activate: false },
+    }])
+    mocks.read_station_device_drivers.mockResolvedValue([{
+      key: 'kolida_kts591', name: 'Kolida KTS-591', device_kind: 'tps', sensor_type: 'totalstation',
+      description: 'KTS-591', observations: [], link_modes: ['rs232'], descriptor_available: true,
+      capabilities: { supports_activation: false, supports_auto_activation: false, supports_aiming: true, supports_parking: true },
+    }])
+  })
+
+  it('shows the remote and parking controls for Kolida in the tachymeter config tab', async () => {
+    const wrapper = mount(StationConfigView, {
+      props: { section: 'devices', title: 'Тахеометры', device_kind: 'tps' },
+      attachTo: document.body,
+    })
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Ручное управление')
+    expect(wrapper.text()).toContain('Парковка')
+    expect(wrapper.text()).toContain('Предпочтение сохраняется, но текущий драйвер не выполняет автоматическую активацию.')
+
+    await wrapper.find('.tps-config-controls .btn-primary').trigger('click')
+    await flushPromises()
+    const modal = document.body.querySelector('[role="dialog"][aria-label="Ручное управление тахеометром"]')
+    expect(modal).toBeTruthy()
+    const move = modal?.querySelector('button[aria-label="Поворот влево"]') as HTMLButtonElement | null
+    expect(move?.disabled).toBe(false)
+    const park = modal?.querySelector('.tps-park-button') as HTMLButtonElement | null
+    expect(park?.disabled).toBe(false)
+
+    wrapper.unmount()
+  })
+})
