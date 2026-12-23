@@ -8,7 +8,7 @@ import CompactSelect from '@/components/compact_select.vue'
 import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
   is_kolida_device, choose_default_tps_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
-  aim_station_telescope, park_station_telescope,
+  aim_station_telescope, park_station_telescope, read_station_telescope_face, set_station_telescope_face,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
@@ -86,6 +86,8 @@ const tps_busy = ref(false)
 const tps_message = ref('')
 const tps_error = ref('')
 const tps_last_angles = ref<number[] | null>(null)
+const tps_current_face = ref<'face_i' | 'face_ii' | null>(null)
+const tps_face_angles = ref<number[] | null>(null)
 
 type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
 type FieldOption = { path: string; label: string }
@@ -260,6 +262,47 @@ async function set_tps_auto_activation(enabled: boolean): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Не удалось изменить автоматическую активацию GeoCOM.'
   } finally { saving.value = false }
+}
+
+async function refresh_tps_face(): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value) return
+  tps_busy.value = true
+  tps_error.value = ''
+  try {
+    const response = await read_station_telescope_face(station_connection.value, device.id)
+    if (!response?.ok || !response.result?.face) throw new Error('Field_Node не смог определить текущую сторону трубы.')
+    tps_current_face.value = response.result.face
+    tps_face_angles.value = response.result.angles_rad ?? null
+  } catch (cause) {
+    tps_current_face.value = null
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось прочитать Face тахеометра.'
+  } finally { tps_busy.value = false }
+}
+
+async function change_tps_face(face: 'face_i' | 'face_ii'): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value) return
+  if (!window.confirm(`Переключить тахеометр на Face ${face === 'face_i' ? 'I' : 'II'}?`)) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  try {
+    const response = await set_station_telescope_face(station_connection.value, device.id, face)
+    if (!response?.ok || response.result?.face !== face) throw new Error('Field_Node не подтвердил переключение Face.')
+    tps_current_face.value = response.result.face
+    tps_face_angles.value = response.result.angles_rad ?? null
+    tps_message.value = `Тахеометр переключён на Face ${face === 'face_i' ? 'I' : 'II'}.`
+  } catch (cause) {
+    tps_current_face.value = null
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось переключить Face.'
+  } finally { tps_busy.value = false }
+}
+
+function open_tps_remote(): void {
+  tps_remote_open.value = true
+  tps_current_face.value = null
+  void refresh_tps_face()
 }
 
 async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'park'): Promise<void> {
@@ -831,7 +874,7 @@ onMounted(load)
       <section v-if="!loading && section === 'devices' && device_kind === 'tps' && selected" class="panel tps-config-controls">
         <div class="tps-config-heading">
           <div><h2>Управление тахеометром</h2><p class="muted">{{ selected.label }} · {{ selected.id }}</p></div>
-          <button class="btn btn-primary" type="button" :disabled="selected.value.enabled !== true" @click="tps_remote_open = true">Ручное управление</button>
+          <button class="btn btn-primary" type="button" :disabled="selected.value.enabled !== true" @click="open_tps_remote">Ручное управление</button>
         </div>
         <div class="tps-config-actions">
           <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
@@ -851,6 +894,14 @@ onMounted(load)
         <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
           <section class="panel tps-remote-modal" role="dialog" aria-modal="true" aria-label="Ручное управление тахеометром">
             <header class="tps-modal-header"><div><h2>Пульт ручного управления</h2><p class="muted">{{ selected?.label }} · {{ selected?.id }} · {{ selected?.value.driver }}</p></div><button class="btn" type="button" aria-label="Закрыть пульт" @click="tps_remote_open = false">✕</button></header>
+            <section class="tps-face-control" aria-label="Сторона трубы">
+              <div><strong>Текущий Face:</strong> <span :class="tps_current_face ? 'tps-face-known' : 'tps-face-unknown'">{{ tps_current_face === 'face_i' ? 'Face I' : tps_current_face === 'face_ii' ? 'Face II' : 'не определён' }}</span></div>
+              <div class="tps-face-actions">
+                <button class="btn" type="button" :disabled="tps_busy" @click="refresh_tps_face">Обновить Face</button>
+                <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_i' }" :disabled="tps_busy || tps_current_face === 'face_i'" @click="change_tps_face('face_i')">Face I</button>
+                <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_ii' }" :disabled="tps_busy || tps_current_face === 'face_ii'" @click="change_tps_face('face_ii')">Face II</button>
+              </div>
+            </section>
             <label class="tps-step-field">Шаг поворота, градусы<input v-model="tps_step" type="number" min="0.001" max="5" step="0.001" :disabled="tps_busy" /></label>
             <div class="tps-remote-pad" aria-label="Пульт поворота">
               <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button><span></span>
@@ -1045,6 +1096,10 @@ onMounted(load)
 .tps-config-controls .btn-danger,.tps-park-button { background:var(--danger,#a83232); color:#fff; }
 .tps-modal-backdrop { position:fixed; inset:0; z-index:2200; display:grid; place-items:center; padding:16px; background:rgba(8,16,26,.62); }
 .tps-remote-modal { width:min(520px,100%); max-height:90vh; overflow:auto; display:grid; gap:16px; padding:22px; border-radius:16px; background:var(--surface,#fff); box-shadow:0 24px 80px rgba(0,0,0,.35); }
+.tps-face-control { display:grid; gap:9px; padding:12px; border:1px solid var(--border,#d8dee6); border-radius:10px; background:var(--surface-subtle,#f6f8fa); }
+.tps-face-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.tps-face-known { font-weight:700; color:var(--success,#16834a); }
+.tps-face-unknown { font-weight:700; color:var(--danger,#a83232); }
 .tps-step-field { display:grid; gap:6px; }
 .tps-step-field input { width:100%; }
 .tps-remote-pad { display:grid; grid-template-columns:repeat(3,minmax(54px,1fr)); gap:10px; width:min(100%,290px); margin:0 auto; }

@@ -372,6 +372,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       `${STATION_API_PREFIX}/config/schema`,
     ].includes(path) || config_section.test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|cycles|setups)/${encoded_id}/references$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/face$`).test(path)
       || recent_data.test(path)
   }
   if (method === 'PATCH') {
@@ -386,7 +387,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -1184,6 +1185,29 @@ export async function activate_station_telescope(
 ): Promise<unknown> {
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/activate`, { method: 'POST' })
+}
+
+export async function read_station_telescope_face(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, { method: 'GET' })
+}
+
+export async function set_station_telescope_face(
+  connection: StationConnection, device_id: string, face: 'face_i' | 'face_ii',
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, {
+    method: 'POST', body: { face },
+  })
+}
+
+export async function reset_station_telescope_pending(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { ok: boolean; reset: boolean; reason?: string; message?: string } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/reset-pending`, { method: 'POST' })
 }
 
 export async function park_station_telescope(
