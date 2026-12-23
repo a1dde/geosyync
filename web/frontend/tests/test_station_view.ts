@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   load_station_connection: vi.fn(),
   read_station_cycles: vi.fn(),
   read_station_devices: vi.fn(),
+  read_station_device_drivers: vi.fn(),
   read_station_discovered_devices: vi.fn(),
   read_station_points: vi.fn(),
   read_station_recent_data: vi.fn(),
@@ -79,6 +80,11 @@ function setup_connected_station(): void {
   mocks.read_station_devices.mockResolvedValue([
     { id: 'tps-01', kind: 'tps', name: 'Тахеометр', enabled: true, driver: 'geocom' },
     { id: 'sensor-01', kind: 'sensor', name: 'Термометр', enabled: true },
+  ])
+  mocks.read_station_device_drivers.mockResolvedValue([
+    { key: 'geocom', name: 'Leica GeoCOM', device_kind: 'tps', sensor_type: 'totalstation',
+      description: 'GeoCOM', observations: [], link_modes: ['rs232'],
+      capabilities: { supports_activation: true, supports_auto_activation: true, supports_parking: true, supports_aiming: true } },
   ])
   mocks.read_station_discovered_devices.mockResolvedValue({
     started: true,
@@ -157,6 +163,56 @@ describe('station screen', () => {
     expect(wrapper.text()).toContain('Исходные данные')
     expect(wrapper.text()).toContain('2167')
     wrapper.unmount()
+  })
+
+  it('executes exactly one verified positioning step for each button click', async () => {
+    const aim_spy = vi.spyOn(station_client, 'aim_station_telescope').mockResolvedValue({
+      ok: true, result: { ok: true, verified: true, after_rad: [1.25, 1.5] },
+    })
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const step = wrapper.find('input[aria-label="Угол одного шага наведения в градусах"]')
+    await step.setValue('0.25')
+    const right = wrapper.find('button[aria-label="Поворот вправо"]')
+    await right.trigger('pointerdown')
+    expect(aim_spy).not.toHaveBeenCalled()
+    await right.trigger('click')
+    await flushPromises()
+
+    expect(aim_spy).toHaveBeenCalledTimes(1)
+    expect(aim_spy).toHaveBeenCalledWith(expect.objectContaining({ token: 'station-token' }), 'tps-01', 0.25, 0)
+    expect(wrapper.text()).toContain('Выполнен и проверен один шаг 0.25°')
+    expect(wrapper.text()).toContain('1.250000 рад')
+    wrapper.unmount()
+    aim_spy.mockRestore()
+  })
+
+  it('blocks manual activation and aiming when the selected driver does not advertise capabilities', async () => {
+    mocks.read_station_device_drivers.mockResolvedValue([
+      { key: 'unknown-driver', name: 'Неизвестный', device_kind: 'tps', sensor_type: 'totalstation',
+        description: '', observations: [], link_modes: [], capabilities: {} },
+    ])
+    mocks.read_station_devices.mockResolvedValue([
+      { id: 'tps-01', kind: 'tps', name: 'Неизвестный тахеометр', enabled: true, driver: 'unknown-driver' },
+    ])
+    const aim_spy = vi.spyOn(station_client, 'aim_station_telescope')
+    const activate_spy = vi.spyOn(station_client, 'activate_station_telescope')
+    const wrapper = mount(StationView)
+    await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
+    await wrapper.find('input[type="password"]').setValue('station-token')
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    expect((wrapper.find('button[aria-label="Поворот вправо"]').element as HTMLButtonElement).disabled).toBe(true)
+    expect((wrapper.findAll('button').find(button => button.text() === 'Активировать прибор')!.element as HTMLButtonElement).disabled).toBe(true)
+    expect(aim_spy).not.toHaveBeenCalled()
+    expect(activate_spy).not.toHaveBeenCalled()
+    wrapper.unmount()
+    aim_spy.mockRestore()
+    activate_spy.mockRestore()
   })
 
   it('starts an enabled cycle and refreshes the station data', async () => {

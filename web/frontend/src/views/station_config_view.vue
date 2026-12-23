@@ -56,11 +56,11 @@ const create_height = ref('0')
 const create_device_kind = ref<'tps' | 'sensor'>('tps')
 const create_driver = ref('')
 const kolida_serial = ref('')
-const create_auto_activate = ref(true)
+const create_auto_activate = ref(false)
 const is_creating_kolida = computed(() => create_driver.value === 'kolida_kts591')
 watch(create_driver, () => {
   kolida_serial.value = ''
-  create_auto_activate.value = selected_create_driver.value?.supports_auto_activation === true
+  create_auto_activate.value = false
   if (is_creating_kolida.value) {
     create_connection_type.value = 'serial'
     create_baud.value = '9600'
@@ -221,7 +221,10 @@ const selected_patch_driver = computed(() =>
   available_patch_drivers.value.find((driver) => driver.key === editor_text.value) ?? null)
 const selected_driver_supports_auto_activate = computed(() => {
   const key = String(selected.value?.value.driver ?? '')
-  return create_driver_catalog.value.find((driver) => driver.key === key)?.supports_auto_activation === true
+  const driver = create_driver_catalog.value.find((item) => item.key === key)
+  return driver?.capabilities
+    ? driver.capabilities.supports_auto_activation === true
+    : driver?.supports_auto_activation === true
 })
 watch(create_device_kind, () => { create_driver.value = '' })
 

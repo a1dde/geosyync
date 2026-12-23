@@ -27,6 +27,9 @@ import {
   read_station_status,
   read_station_sensor_drivers,
   read_station_device_drivers,
+  aim_station_telescope,
+  activate_station_telescope,
+  park_station_telescope,
   run_station_cycle,
   save_station_connection,
   station_request,
@@ -121,6 +124,65 @@ describe('station API client', () => {
     await expect(read_station_device_drivers(SAME_ORIGIN_CONNECTION)).resolves.toEqual(drivers)
     expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/devices/drivers`)
     expect(fetch_mock.mock.calls[0]![1].headers.Authorization).toBe('Bearer station-token')
+  })
+
+  it('preserves explicit driver capabilities from Field_Node without inferring support', async () => {
+    const drivers = [{ key: 'geocom', name: 'GeoCOM', device_kind: 'tps', sensor_type: 'totalstation',
+      description: 'Leica GeoCOM', observations: [], link_modes: ['rs232'],
+      capabilities: { supports_activation: true, supports_auto_activation: true, supports_parking: true, supports_aiming: true },
+      supports_activation: true, supports_auto_activation: true, supports_parking: true, supports_aiming: true },
+      { key: 'future-driver', name: 'Future', device_kind: 'tps', sensor_type: 'totalstation',
+        description: '', observations: [], link_modes: [], capabilities: {} }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(drivers)))
+    const result = await read_station_device_drivers(SAME_ORIGIN_CONNECTION)
+    expect(result[0]?.capabilities?.supports_aiming).toBe(true)
+    expect(result[0]?.supports_auto_activation).toBe(true)
+    expect(result[1]?.capabilities).toEqual({})
+    expect(result[1]?.supports_aiming).toBeUndefined()
+  })
+
+  it('sends exactly one bounded relative positioning request per aim call', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true, verified: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.25, 0)
+    expect(fetch_mock).toHaveBeenCalledTimes(1)
+    expect(fetch_mock.mock.calls[0]?.[0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/aim`)
+    expect(JSON.parse(String(fetch_mock.mock.calls[0]?.[1]?.body))).toEqual({ horizontal_delta_deg: 0.25, vertical_delta_deg: 0 })
+  })
+
+  it('keeps auto_activate as an explicit boolean and excludes unrelated device secrets', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond([{
+      id: 'leica-01', kind: 'tps', name: 'Leica', enabled: true, driver: 'geocom',
+      options: { auto_activate: false, protocol_profile: 'auto', api_token: 'must-not-reach-ui' },
+    }]))
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(read_station_devices(SAME_ORIGIN_CONNECTION)).resolves.toEqual([{
+      id: 'leica-01', kind: 'tps', name: 'Leica', enabled: true, driver: 'geocom',
+      options: { auto_activate: false, protocol_profile: 'auto' },
+    }])
+  })
+
+  it('allows only the existing activation, parking and one-step aiming POST routes', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true, verified: true, parked_downward: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await activate_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01')
+    await park_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01')
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.1, 0)
+    expect(fetch_mock).toHaveBeenCalledTimes(3)
+    expect(fetch_mock.mock.calls.map(call => call[0])).toEqual([
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/activate`,
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/park`,
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/aim`,
+    ])
+    expect(fetch_mock.mock.calls.every(call => call[1]?.method === 'POST')).toBe(true)
+  })
+
+  it('rejects a sub-minimum movement step before sending an HTTP request', async () => {
+    const fetch_mock = vi.fn()
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.0001, 0))
+      .rejects.toThrow('Недопустимый шаг управления тахеометром.')
+    expect(fetch_mock).not.toHaveBeenCalled()
   })
 
   it('sends Bearer credentials when resolving station identity', async () => {

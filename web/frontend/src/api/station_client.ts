@@ -65,6 +65,7 @@ export type StationDevice = {
   options?: Record<string, unknown>
 }
 
+
 export type StationDeviceConfigResult = {
   updated: boolean
   created?: boolean
@@ -150,6 +151,8 @@ export type StationDeviceDriver = {
   capabilities?: Record<string, boolean>
   supports_activation?: boolean
   supports_auto_activation?: boolean
+  supports_parking?: boolean
+  supports_aiming?: boolean
 }
 
 export type StationSensorDriver = {
@@ -383,7 +386,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -605,6 +608,14 @@ export async function read_station_device_drivers(connection: StationConnection)
       observations: item.observations, link_modes: item.link_modes,
       ...(typeof item.descriptor_available === 'boolean'
         ? { descriptor_available: item.descriptor_available } : {}),
+      ...(_is_record(item.capabilities)
+        ? { capabilities: Object.fromEntries(Object.entries(item.capabilities)
+          .filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')) }
+        : {}),
+      ...(typeof item.supports_activation === 'boolean' ? { supports_activation: item.supports_activation } : {}),
+      ...(typeof item.supports_auto_activation === 'boolean' ? { supports_auto_activation: item.supports_auto_activation } : {}),
+      ...(typeof item.supports_parking === 'boolean' ? { supports_parking: item.supports_parking } : {}),
+      ...(typeof item.supports_aiming === 'boolean' ? { supports_aiming: item.supports_aiming } : {}),
     }
   })
 }
@@ -672,8 +683,8 @@ export async function read_station_devices(connection: StationConnection): Promi
     }
     const options = Object.fromEntries(
       Object.entries(_is_record(record.options) ? record.options : {}).filter(([key, value]) =>
-        ['protocol_profile', 'kolida_serial', 'setup_id', 'model', 'instrument_model'].includes(key)
-        && typeof value === 'string'),
+        (['protocol_profile', 'kolida_serial', 'setup_id', 'model', 'instrument_model'].includes(key)
+          && typeof value === 'string') || (key === 'auto_activate' && typeof value === 'boolean')),
     )
     return {
       id: record.id,
@@ -1140,6 +1151,8 @@ export async function aim_station_telescope(
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   if (!Number.isFinite(horizontal_delta_deg) || !Number.isFinite(vertical_delta_deg)
     || Math.abs(horizontal_delta_deg) > 5 || Math.abs(vertical_delta_deg) > 5
+    || (horizontal_delta_deg !== 0 && Math.abs(horizontal_delta_deg) < 0.001)
+    || (vertical_delta_deg !== 0 && Math.abs(vertical_delta_deg) < 0.001)
     || (horizontal_delta_deg === 0 && vertical_delta_deg === 0)) {
     throw new Error('Недопустимый шаг управления тахеометром.')
   }
