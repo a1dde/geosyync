@@ -21,6 +21,8 @@ import {
   aim_station_telescope,
   activate_station_telescope,
   park_station_telescope,
+  is_kolida_device,
+  choose_default_tps_device,
   read_station_discovered_devices,
   read_station_points,
   read_station_recent_data,
@@ -379,7 +381,7 @@ const system_filesystem = computed(() => {
 
 const instrument_devices = computed(() =>
   devices.value.filter((device) =>
-    ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
+    ['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
   ),
 )
 const selected_instrument_device = computed(() =>
@@ -394,19 +396,18 @@ const selected_tps_capabilities = computed(() => {
   const capabilities = driver?.capabilities
   // KTS-591 advertises relative positioning and nadir parking in Field_Node.
   // Keep the UI usable with older Field_Node builds that omit capability metadata.
-  const kolida = device?.driver === 'kolida_kts591'
-    || String(device?.options?.protocol_profile ?? '').toLowerCase().replaceAll('-', '_') === 'kolida_kts591'
+  const kolida = device ? is_kolida_device(device) : false
+  // Older Field_Node versions may return an empty capabilities object while
+  // still providing the top-level flags. Treat each source independently.
   return {
-    activation: capabilities
-      ? capabilities.supports_activation === true : driver?.supports_activation === true,
-    aiming: capabilities
-      ? capabilities.supports_aiming === true : driver?.supports_aiming === true || kolida,
-    parking: capabilities
-      ? capabilities.supports_parking === true : driver?.supports_parking === true || kolida,
-    autoActivation: capabilities
-      ? capabilities.supports_auto_activation === true : driver?.supports_auto_activation === true,
+    activation: capabilities?.supports_activation === true || driver?.supports_activation === true,
+    aiming: capabilities?.supports_aiming === true || driver?.supports_aiming === true || kolida,
+    parking: capabilities?.supports_parking === true || driver?.supports_parking === true || kolida,
+    autoActivation: capabilities?.supports_auto_activation === true || driver?.supports_auto_activation === true,
   }
 })
+const tps_selection_required = computed(() => !selected_instrument_device.value
+  && instrument_devices.value.filter((device) => device.enabled).length > 1)
 const tps_step_is_valid = computed(() => {
   const step = Number(tps_control_step.value)
   return Number.isFinite(step) && step >= 0.001 && step <= 5
@@ -422,7 +423,7 @@ const detected_devices = computed(() => device_discovery.value?.detected ?? [])
 
 const sensor_devices = computed(() =>
   devices.value.filter((device) =>
-    !['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
+    !['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
   ),
 )
 
@@ -669,11 +670,7 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     device_discovery.value = station_device_discovery
     points.value = station_points
     setups.value = station_setups
-    if (!selected_device_id.value || !station_devices.some((device) => device.id === selected_device_id.value)) {
-      selected_device_id.value = station_devices.find((device) =>
-        ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()) && device.enabled,
-      )?.id ?? ''
-    }
+    selected_device_id.value = choose_default_tps_device(station_devices, selected_device_id.value)
     if (!selected_point_id.value || !station_points.some((point) => point.id === selected_point_id.value)) {
       selected_point_id.value = station_points[0]?.id ?? ''
     }
@@ -743,7 +740,7 @@ function disconnect_station(): void {
 
 async function set_tps_auto_activation(enabled: boolean): Promise<void> {
   const device = selected_instrument_device.value
-  if (!device || command_busy.value || !is_connected.value) return
+  if (!device || !selected_tps_capabilities.value.autoActivation || command_busy.value || !is_connected.value) return
   command_busy.value = true
   tps_control_error.value = ''
   tps_control_message.value = ''
@@ -763,7 +760,7 @@ async function set_tps_auto_activation(enabled: boolean): Promise<void> {
 
 async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'activate' | 'park'): Promise<void> {
   const device = selected_instrument_device.value
-  if (!is_connected || !device || !device.enabled || command_busy.value || manual_busy.value
+  if (!is_connected.value || !device || !device.enabled || command_busy.value || manual_busy.value
     || config_busy.value || running_cycle_id.value) return
   const requires_aiming = ['left', 'right', 'up', 'down'].includes(operation)
   if (operation === 'activate' && !selected_tps_capabilities.value.activation) {
@@ -1401,26 +1398,28 @@ onMounted(() => {
         <label>
           Выбранный тахеометр
           <select v-model="selected_device_id" :disabled="command_busy || manual_busy || !!running_cycle_id">
+            <option value="">Выберите тахеометр</option>
             <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
               {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
             </option>
           </select>
         </label>
+        <p v-if="tps_selection_required" class="muted" role="status">
+          Найдено несколько тахеометров. Выберите нужный прибор вручную — приложение не будет отправлять команды на первый COM-порт автоматически.
+        </p>
         <div class="button-row">
           <button class="btn btn-primary" type="button" :disabled="!selected_instrument_device?.enabled" @click="tps_remote_open = true">Ручное управление</button>
           <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
             :disabled="!selected_instrument_device?.enabled || command_busy || manual_busy || !!running_cycle_id"
             @click="run_tps_control('park')">Парковка</button>
         </div>
-        <label v-if="selected_instrument_device" class="check-field">
-          <input type="checkbox" :checked="selected_instrument_device.options?.auto_activate === true"
-            :disabled="command_busy || !is_connected"
+        <label v-if="selected_tps_capabilities.autoActivation" class="check-field">
+          <input type="checkbox" :checked="selected_instrument_device?.options?.auto_activate === true"
+            :disabled="command_busy || !selected_instrument_device?.enabled"
             @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
           Автоматическая активация GeoCOM
         </label>
-        <p v-if="selected_instrument_device && !selected_tps_capabilities.autoActivation" class="muted">
-          Настройка доступна для ручного изменения, но текущий драйвер не выполняет автоматическую активацию.
-        </p>
+        <p v-else-if="selected_instrument_device?.driver === 'kolida_kts591'" class="muted">Для Kolida KTS-591 автоматическая активация GeoCOM не требуется.</p>
       </section>
       <Teleport to="body">
       <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
@@ -1470,6 +1469,7 @@ onMounted(() => {
           <label>
             Тахеометр
             <select v-model="selected_device_id">
+              <option value="">Выберите тахеометр</option>
               <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
                 {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
               </option>

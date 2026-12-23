@@ -30,6 +30,7 @@ import {
   aim_station_telescope,
   activate_station_telescope,
   park_station_telescope,
+  choose_default_tps_device,
   run_station_cycle,
   save_station_connection,
   station_request,
@@ -139,6 +140,45 @@ describe('station API client', () => {
     expect(result[0]?.supports_auto_activation).toBe(true)
     expect(result[1]?.capabilities).toEqual({})
     expect(result[1]?.supports_aiming).toBeUndefined()
+  })
+
+  it('routes park and aim operations through the Android bridge to the exact Field_Node TPS endpoints', async () => {
+    const request = vi.fn((request_id: string, _base_url: string, _token: string,
+      method: string, path: string, body: string) => {
+      const response = path.endsWith('/park')
+        ? { ok: true, result: { ok: true, parked_downward: true } }
+        : { ok: true, result: { ok: true, verified: true } }
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify(response))
+      expect(method).toBe('POST')
+      if (path.endsWith('/aim')) {
+        expect(JSON.parse(body)).toEqual({ horizontal_delta_deg: -0.5, vertical_delta_deg: 0 })
+      } else {
+        expect(body).toBe('')
+      }
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await park_station_telescope(SAME_ORIGIN_CONNECTION, 'kolida-01')
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'kolida-01', -0.5, 0)
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.map((call) => call[3])).toEqual(['POST', 'POST'])
+    expect(request.mock.calls.map((call) => call[4])).toEqual([
+      '/tps/kolida-01/park', '/tps/kolida-01/aim',
+    ])
+    expect(request.mock.calls.every((call) => call[1] === `${SAME_ORIGIN_CONNECTION.base_url}/api/v1`)).toBe(true)
+  })
+
+  it('chooses a unique Kolida device instead of the first enabled COM device', () => {
+    const devices = [
+      { id: 'leica-auto-COM3', kind: 'leica', name: 'Auto COM3', enabled: true, driver: 'geocom' },
+      { id: 'kolida-01', kind: 'tps', name: 'Kolida KTS-591', enabled: true, driver: 'kolida_kts591' },
+    ]
+    expect(choose_default_tps_device(devices)).toBe('kolida-01')
+    expect(choose_default_tps_device(devices, 'leica-auto-COM3')).toBe('leica-auto-COM3')
+    expect(choose_default_tps_device([
+      devices[0]!, { ...devices[1]!, id: 'kolida-02' },
+    ])).toBe('')
   })
 
   it('sends exactly one bounded relative positioning request per aim call', async () => {

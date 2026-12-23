@@ -706,6 +706,23 @@ export function is_kolida_device(device: Record<string, unknown>): boolean {
     )
 }
 
+/**
+ * Pick a safe default for TPS controls. Never silently target the first COM
+ * device when several instruments are configured: prefer a unique KTS-591,
+ * otherwise auto-select only when there is exactly one enabled TPS.
+ */
+export function choose_default_tps_device(
+  devices: StationDevice[],
+  current_id = '',
+): string {
+  const enabled = devices.filter((device) => device.enabled
+    && ['tps', 'total_station', 'leica', 'kolida'].includes(String(device.kind).toLowerCase()))
+  if (current_id && enabled.some((device) => device.id === current_id)) return current_id
+  const kolida = enabled.filter((device) => is_kolida_device(device))
+  if (kolida.length === 1) return kolida[0]!.id
+  return enabled.length === 1 ? enabled[0]!.id : ''
+}
+
 export function has_kolida_aim(point: StationPoint | undefined, mode: unknown): boolean {
   const faces = point?.learned_faces
   if (!_is_record(faces)) return false

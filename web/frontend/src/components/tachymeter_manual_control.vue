@@ -8,6 +8,7 @@ import {
   patch_station_config,
   read_station_device_drivers,
   read_station_devices,
+  choose_default_tps_device,
   type StationDevice,
   type StationDeviceDriver,
 } from '@/api/station_client'
@@ -25,7 +26,7 @@ const error = ref('')
 const last_angles = ref<number[] | null>(null)
 
 const instrument_devices = computed(() => devices.value.filter(device =>
-  ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
+  ['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
 ))
 const selected_device = computed(() => instrument_devices.value.find(device => device.id === selected_device_id.value) ?? null)
 const selected_driver = computed(() => drivers.value.find(driver => driver.key === selected_device.value?.driver) ?? null)
@@ -73,8 +74,7 @@ async function reload(): Promise<void> {
     devices.value = next_devices
     drivers.value = next_drivers
     if (!next_devices.some(device => device.id === selected_device_id.value && device.enabled)) {
-      selected_device_id.value = next_devices.find(device => device.enabled
-        && ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()))?.id ?? ''
+      selected_device_id.value = choose_default_tps_device(next_devices, selected_device_id.value)
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Не удалось загрузить тахеометры станции.'
@@ -120,7 +120,7 @@ async function run_control(operation: 'left' | 'right' | 'up' | 'down' | 'activa
 
 async function set_auto_activation(enabled: boolean): Promise<void> {
   const device = selected_device.value
-  if (!device || busy.value) return
+  if (!device || !capabilities.value.auto_activation || busy.value) return
   busy.value = true
   error.value = ''
   message.value = ''
@@ -164,14 +164,12 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
           </select>
         </label>
         <p v-if="selected_device" class="muted">Драйвер: {{ selected_driver?.name ?? selected_device.driver ?? 'неизвестен' }}</p>
-        <label v-if="selected_device" class="auto-activation-toggle">
-          <input type="checkbox" :checked="auto_activation" :disabled="busy"
+        <label v-if="selected_device && capabilities.auto_activation" class="auto-activation-toggle">
+          <input type="checkbox" :checked="auto_activation" :disabled="busy || !selected_device.enabled"
             @change="set_auto_activation(($event.target as HTMLInputElement).checked)" />
           Автоматическая активация GeoCOM
         </label>
-        <p v-if="selected_device && !capabilities.auto_activation" class="muted">
-          Настройка сохраняется как предпочтение оператора; текущий драйвер не выполняет автоматическую активацию.
-        </p>
+        <p v-else-if="selected_device" class="muted">Драйвер не поддерживает настройку автоматической активации GeoCOM.</p>
         <label>
           Шаг одного нажатия, градусы
           <input v-model="step" type="number" min="0.001" max="5" step="0.001" inputmode="decimal" :disabled="busy" />

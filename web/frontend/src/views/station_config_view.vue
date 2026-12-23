@@ -7,7 +7,7 @@ import StationResultPanel from '@/components/station_result_panel.vue'
 import CompactSelect from '@/components/compact_select.vue'
 import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
-  is_kolida_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
+  is_kolida_device, choose_default_tps_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
   aim_station_telescope, park_station_telescope,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
@@ -196,7 +196,7 @@ const entries = computed<ConfigEntry[]>(() => {
       .filter((item) => {
         if (props.section !== 'devices' || !props.device_kind) return true
         const kind = String(item.kind ?? '').toLowerCase()
-        const tps = ['tps', 'leica', 'total_station'].includes(kind)
+        const tps = ['tps', 'leica', 'total_station', 'kolida'].includes(kind)
         return props.device_kind === 'tps' ? tps : !tps
       })
       .map((item) => ({ id: String(item.id ?? ''), label: String(item.name ?? item.id ?? 'Элемент'), value: item }))
@@ -209,7 +209,8 @@ const entries = computed<ConfigEntry[]>(() => {
   }
   return [{ id: '', label: props.title, value: record }]
 })
-const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value) ?? entries.value[0] ?? null)
+const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value)
+  ?? (props.section === 'devices' && props.device_kind === 'tps' ? null : entries.value[0] ?? null))
 const is_collection = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
 const can_create_entry = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
 const available_create_drivers = computed(() => create_driver_catalog.value
@@ -219,7 +220,7 @@ const selected_create_driver = computed(() =>
   available_create_drivers.value.find((driver) => driver.key === create_driver.value) ?? null)
 const patch_driver_kind = computed<'sensor' | 'tps'>(() => {
   const kind = String(selected.value?.value.kind ?? '').toLowerCase()
-  return ['tps', 'leica', 'total_station'].includes(kind) ? 'tps' : 'sensor'
+  return ['tps', 'leica', 'total_station', 'kolida'].includes(kind) ? 'tps' : 'sensor'
 })
 const available_patch_drivers = computed(() => create_driver_catalog.value
   .filter((driver) => driver.device_kind === patch_driver_kind.value && driver.descriptor_available !== false)
@@ -236,9 +237,9 @@ const selected_tps_capabilities = computed(() => {
   const caps = driver?.capabilities
   const kolida = selected_tps_is_kolida.value
   return {
-    aiming: caps ? caps.supports_aiming === true : driver?.supports_aiming === true || kolida,
-    parking: caps ? caps.supports_parking === true : driver?.supports_parking === true || kolida,
-    autoActivation: caps ? caps.supports_auto_activation === true : driver?.supports_auto_activation === true,
+    aiming: caps?.supports_aiming === true || driver?.supports_aiming === true || kolida,
+    parking: caps?.supports_parking === true || driver?.supports_parking === true || kolida,
+    autoActivation: caps?.supports_auto_activation === true || driver?.supports_auto_activation === true,
   }
 })
 const selected_driver_supports_auto_activate = computed(() => selected_tps_capabilities.value.autoActivation)
@@ -248,7 +249,7 @@ const tps_step_is_valid = computed(() => {
 })
 
 async function set_tps_auto_activation(enabled: boolean): Promise<void> {
-  if (!selected.value || saving.value) return
+  if (!selected.value || !selected_tps_capabilities.value.autoActivation || saving.value) return
   saving.value = true
   error.value = ''
   message.value = ''
@@ -455,7 +456,7 @@ async function create_entry(): Promise<void> {
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
         options: {
           ...(is_creating_kolida.value ? { protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value, initialize: false, face_mode: 'face_i' } : {}),
-          auto_activate: create_auto_activate.value,
+          auto_activate: selected_create_driver.value.supports_auto_activation === true && create_auto_activate.value,
         } }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
@@ -578,7 +579,7 @@ Setup: ${affected_setups.map(([key]) => key).join(', ') || 'нет'}
     error.value = cause instanceof Error ? cause.message : 'Не удалось проверить связанные конфигурации.'
     return
   }
-  if (!window.confirm(`Удалить ${section}: ${selected.value.label} (${id})?${impact}
+  if (!window.confirm(`Удалить ${section}: ${selected.value?.label ?? id} (${id})?${impact}
 
 Операция изменит конфигурацию станции.`)) return
   saving.value = true; error.value = ''; message.value = ''
@@ -634,8 +635,15 @@ async function load(): Promise<void> {
       driver_catalog_error.value = ''
     }
     const previous_id = selected_id.value
-    selected_id.value = entries.value.some((entry) => entry.id === previous_id)
-      ? previous_id : (entries.value[0]?.id ?? '')
+    if (props.section === 'devices' && props.device_kind === 'tps') {
+      selected_id.value = choose_default_tps_device(
+        entries.value.map((entry) => entry.value as import('@/api/station_client').StationDevice),
+        previous_id,
+      )
+    } else {
+      selected_id.value = entries.value.some((entry) => entry.id === previous_id)
+        ? previous_id : (entries.value[0]?.id ?? '')
+    }
     field_path.value = ''
     patch_json.value = 'null'
   } catch (cause) {
@@ -828,15 +836,13 @@ onMounted(load)
         <div class="tps-config-actions">
           <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
             :disabled="selected.value.enabled !== true || tps_busy || saving" @click="run_tps_control('park')">Парковка</button>
-          <label class="boolean-editor">
+          <label v-if="selected_tps_capabilities.autoActivation" class="boolean-editor">
             <input type="checkbox" :checked="read_path(selected.value, 'options.auto_activate') === true"
-              :disabled="saving"
+              :disabled="saving || selected.value.enabled !== true"
               @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
             Автоматическая активация GeoCOM
           </label>
-          <span v-if="!selected_tps_capabilities.autoActivation" class="muted">
-            Предпочтение сохраняется, но текущий драйвер не выполняет автоматическую активацию.
-          </span>
+          <span v-else-if="selected_tps_is_kolida" class="muted">Для Kolida KTS-591 автоматическая активация GeoCOM не требуется.</span>
         </div>
         <p v-if="tps_message" class="notice" role="status">{{ tps_message }}</p>
         <p v-if="tps_error" class="notice notice-error" role="alert">{{ tps_error }}</p>
@@ -989,7 +995,8 @@ onMounted(load)
               <input v-model.trim="kolida_serial" inputmode="numeric" autocomplete="off" required />
             </label>
             <label v-else><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
-            <label v-if="create_device_kind === 'tps'" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация GeoCOM <small>Настройка сохраняется независимо от драйвера. Автоматическое выполнение возможно только там, где оно реализовано драйвером.</small></label>
+            <label v-if="selected_create_driver?.supports_auto_activation === true" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация прибора <small>Field_Node выполнит процедуру активации, предусмотренную выбранным драйвером, при подключении или инициализации.</small></label>
+            <p v-else-if="create_device_kind === 'tps' && create_driver" class="muted">Выбранный драйвер не объявляет поддержку автоматической активации. Leica GeoCOM-команды отправляться не будут.</p>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
             <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>

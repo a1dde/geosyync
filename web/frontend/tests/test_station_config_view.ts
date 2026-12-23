@@ -97,7 +97,7 @@ describe('Kolida KTS-591 manual control', () => {
 
     expect(wrapper.text()).toContain('Ручное управление')
     expect(wrapper.text()).toContain('Парковка')
-    expect(wrapper.text()).toContain('Предпочтение сохраняется, но текущий драйвер не выполняет автоматическую активацию.')
+    expect(wrapper.text()).toContain('автоматическая активация GeoCOM не требуется')
 
     await wrapper.find('.tps-config-controls .btn-primary').trigger('click')
     await flushPromises()
