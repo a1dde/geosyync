@@ -147,6 +147,9 @@ export type StationDeviceDriver = {
   observations: string[]
   link_modes: string[]
   descriptor_available?: boolean
+  capabilities?: Record<string, boolean>
+  supports_activation?: boolean
+  supports_auto_activation?: boolean
 }
 
 export type StationSensorDriver = {
@@ -962,6 +965,21 @@ export async function create_station_config_entry(
   return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`, {
     method: 'POST', body: entry,
   })
+}
+
+export async function read_station_config_references(
+  connection: StationConnection,
+  section: Extract<StationConfigSection, 'devices' | 'points' | 'cycles' | 'setups'>,
+  item_id: string,
+): Promise<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }> {
+  const safe_id = String(item_id).trim()
+  if (!safe_id) throw new Error('Не указан идентификатор конфигурации.')
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'get_config_references', { section, item_id: safe_id }) as Promise<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>
+  }
+  return station_request<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>(connection,
+    `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}/references`,
+    { method: 'GET' })
 }
 
 export async function delete_station_config_entry(

@@ -9,7 +9,7 @@ import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
   is_kolida_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
   delete_station_config_entry, reset_station_config,
-  read_station_config_section, read_station_config_schema, read_station_device_drivers,
+  read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
@@ -40,6 +40,7 @@ const message = ref('')
 const delete_dialog_open = ref(false)
 const delete_setup_choice = ref(false)
 const delete_target = ref<{ section: 'devices' | 'points' | 'cycles' | 'setups'; id: string } | null>(null)
+const delete_impact = ref<string[]>([])
 const creating = ref(false)
 const create_id = ref('')
 const create_name = ref('')
@@ -55,9 +56,11 @@ const create_height = ref('0')
 const create_device_kind = ref<'tps' | 'sensor'>('tps')
 const create_driver = ref('')
 const kolida_serial = ref('')
+const create_auto_activate = ref(true)
 const is_creating_kolida = computed(() => create_driver.value === 'kolida_kts591')
 watch(create_driver, () => {
   kolida_serial.value = ''
+  create_auto_activate.value = selected_create_driver.value?.supports_auto_activation === true
   if (is_creating_kolida.value) {
     create_connection_type.value = 'serial'
     create_baud.value = '9600'
@@ -108,7 +111,7 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
     ['connection.tcp_host', 'TCP-адрес'], ['connection.tcp_port', 'TCP-порт'],
     ['options.protocol_profile', 'Профиль GeoCOM'], ['options.kolida_serial', 'Серийный номер Kolida KTS-591'],
-    ['options.initialize', 'Инициализация при подключении'], ['options.setup_id', 'Стояние по умолчанию'],
+    ['options.initialize', 'Инициализация при подключении'], ['options.auto_activate', 'Автоматическая активация прибора'], ['options.setup_id', 'Стояние по умолчанию'],
     ['options.face_mode', 'Режим круга'], ['options.use_atr', 'Использовать ATR'],
     ['options.search_rad', 'Радиус поиска'], ['options.verify_aim', 'Проверять наведение'],
     ['options.allow_single_face', 'Разрешить измерение одним кругом'],
@@ -150,8 +153,9 @@ const schema_properties = computed<Record<string, any>>(() => {
   return model?.properties && typeof model.properties === 'object' ? model.properties : {}
 })
 const field_options = computed(() => {
-  const known = FIELD_OPTIONS[props.section].filter(field => !field.path.startsWith('options.kolida_')
+  const known = FIELD_OPTIONS[props.section].filter(field => (!field.path.startsWith('options.kolida_')
     || (selected.value && is_kolida_device(selected.value.value)))
+    && (field.path !== 'options.auto_activate' || selected_driver_supports_auto_activate.value))
   const known_paths = new Set(known.map((field) => field.path))
   const dynamic = Object.entries(schema_properties.value)
     .filter(([path, schema]) => !known_paths.has(path) && schema?.editable !== false && !schema?.alias_of)
@@ -215,6 +219,10 @@ const available_patch_drivers = computed(() => create_driver_catalog.value
   .slice().sort((left, right) => left.name.localeCompare(right.name, 'ru')))
 const selected_patch_driver = computed(() =>
   available_patch_drivers.value.find((driver) => driver.key === editor_text.value) ?? null)
+const selected_driver_supports_auto_activate = computed(() => {
+  const key = String(selected.value?.value.driver ?? '')
+  return create_driver_catalog.value.find((driver) => driver.key === key)?.supports_auto_activation === true
+})
 watch(create_device_kind, () => { create_driver.value = '' })
 
 
@@ -247,7 +255,7 @@ const field_is_array = computed(() => ['point_ids', 'sensor_ids'].includes(field
   || schema_type.value === 'array'
   || (Array.isArray(selected_field_value.value)
     && selected_field_value.value.every((item) => typeof item === 'string')))
-const field_is_boolean = computed(() => ['park_after_cycle'].includes(field_path.value)
+const field_is_boolean = computed(() => ['park_after_cycle', 'options.auto_activate'].includes(field_path.value)
   || typeof selected_field_value.value === 'boolean' || schema_type.value === 'boolean')
 const field_is_number = computed(() => typeof selected_field_value.value === 'number' || ['number', 'integer'].includes(schema_type.value))
 const field_is_secret = computed(() => is_secret_field(field_path.value.split('.').at(-1) ?? ''))
@@ -312,6 +320,7 @@ async function open_create_entry(): Promise<void> {
   create_point_ids.value = []
   create_sensor_ids.value = []
   create_enabled.value = false
+  create_auto_activate.value = false
   create_interval.value = '600'
   if (props.section === 'cycles') {
     const [device_data, point_data] = await Promise.all([
@@ -369,10 +378,10 @@ async function create_entry(): Promise<void> {
       }
       entry = { id: create_id.value.trim(), kind: is_creating_kolida.value ? 'tps' : create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
-        options: is_creating_kolida.value ? {
-          protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value,
-          initialize: false, automatic_activation: false, face_mode: 'face_i',
-        } : {} }
+        options: {
+          ...(is_creating_kolida.value ? { protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value, initialize: false, face_mode: 'face_i' } : {}),
+          auto_activate: selected_create_driver.value.supports_auto_activation === true && create_auto_activate.value,
+        } }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
       if (!Number.isInteger(interval) || interval < 1) throw new Error('Интервал цикла должен быть целым числом больше нуля.')
@@ -428,6 +437,17 @@ async function delete_entry(): Promise<void> {
   const section = props.section as 'devices' | 'points' | 'cycles' | 'setups'
   const id = selected.value.id
   if (section === 'devices') {
+    saving.value = true; error.value = ''; delete_impact.value = []
+    try {
+      const preview = await read_station_config_references(station_connection.value, 'devices', id)
+      delete_impact.value = [
+        ...(preview.references || []).map((item) => `${item.type === 'cycle' ? 'Цикл' : 'Setup'}: ${item.name || item.id}`),
+        ...(preview.cycles_to_remove || []).map((cycle_id) => `Будет удалён пустой цикл: ${cycle_id}`),
+      ]
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : 'Не удалось проверить связанные конфигурации.'
+      return
+    } finally { saving.value = false }
     delete_target.value = { section, id }
     delete_setup_choice.value = false
     delete_dialog_open.value = true
@@ -441,13 +461,18 @@ async function execute_delete(section: 'devices' | 'points' | 'cycles' | 'setups
   try {
     if (section === 'devices') {
       saving.value = true; error.value = ''; message.value = ''
-      const result = await delete_station_config_entry(station_connection.value, section, id, { delete_setup })
-      output_result.value = redact_secrets(result)
-      message.value = `Устройство ${id} удалено${delete_setup ? ' вместе с Setup' : '; Setup сохранён'}.`
-      delete_dialog_open.value = false
-      delete_target.value = null
-      await load()
-      saving.value = false
+      try {
+        const result = await delete_station_config_entry(station_connection.value, section, id, { delete_setup })
+        output_result.value = redact_secrets(result)
+        message.value = `Устройство ${id} удалено${delete_setup ? ' вместе с Setup' : '; Setup сохранён'}.`
+        delete_dialog_open.value = false
+        delete_target.value = null
+        await load()
+      } catch (cause) {
+        error.value = cause instanceof Error ? cause.message : 'Не удалось удалить устройство.'
+      } finally {
+        saving.value = false
+      }
       return
     } else if (section === 'points') {
       const [cycles_raw, setups_raw] = await Promise.all([
@@ -847,6 +872,8 @@ onMounted(load)
               <input v-model.trim="kolida_serial" inputmode="numeric" autocomplete="off" required />
             </label>
             <label v-else><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
+            <label v-if="selected_create_driver?.supports_auto_activation === true" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация прибора <small>Field_Node выполнит процедуру активации, предусмотренную выбранным драйвером, при подключении или инициализации.</small></label>
+            <p v-else-if="create_device_kind === 'tps' && create_driver" class="muted">Выбранный драйвер не объявляет поддержку автоматической активации. Leica GeoCOM-команды отправляться не будут.</p>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
             <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>
@@ -877,9 +904,10 @@ onMounted(load)
       <section class="panel delete-confirm" role="dialog" aria-modal="true" aria-labelledby="delete-device-title">
         <h2 id="delete-device-title">Удалить устройство {{ delete_target.id }}?</h2>
         <p>Конфигурация устройства будет удалена со станции, драйвер остановлен, а ссылки в циклах очищены. История измерений сохранится.</p>
+        <div class="delete-impact"><b>Связанные объекты</b><ul v-if="delete_impact.length"><li v-for="item in delete_impact" :key="item">{{ item }}</li></ul><p v-else class="muted">Связанных объектов не найдено.</p></div>
         <label class="create-check"><input v-model="delete_setup_choice" type="checkbox" /> Удалить также связанный Setup</label>
         <p class="muted">По умолчанию Setup сохраняется вместе с его ID и параметрами.</p>
-        <div class="config-actions"><button class="btn" type="button" :disabled="saving" @click="delete_dialog_open = false; delete_target = null">Отмена</button><button class="btn btn-primary" type="button" :disabled="saving" @click="execute_delete(delete_target!.section, delete_target!.id, delete_setup_choice)">{{ saving ? 'Удаление…' : 'Удалить устройство' }}</button></div>
+        <div class="config-actions"><button class="btn" type="button" :disabled="saving" @click="delete_dialog_open = false; delete_target = null; delete_impact = []">Отмена</button><button class="btn btn-primary" type="button" :disabled="saving" @click="execute_delete(delete_target!.section, delete_target!.id, delete_setup_choice)">{{ saving ? 'Удаление…' : 'Удалить устройство' }}</button></div>
       </section>
     </div>
   </section>

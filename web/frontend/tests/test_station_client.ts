@@ -18,6 +18,7 @@ import {
   create_station_device_config,
   create_station_config_entry,
   delete_station_config_entry,
+  read_station_config_references,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -454,6 +455,31 @@ describe('station API client', () => {
 
     await create_station_config_entry(CONNECTION, 'cycles', entry)
     expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads device dependency previews through the restricted Android command contract', async () => {
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      expect(method).toBe('POST')
+      expect(path).toBe('/command')
+      expect(JSON.parse(body)).toEqual({ action: 'get_config_references', payload: { section: 'devices', item_id: 'tps-01' } })
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: {
+        section: 'devices', id: 'tps-01', references: [{ type: 'setup', id: 'tps-01', name: 'TPS setup' }], cycles_to_remove: [],
+      } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+    const result = await read_station_config_references(CONNECTION, 'devices', 'tps-01')
+    expect(result.references[0]?.name).toBe('TPS setup')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads device dependency previews through the HTTP references endpoint', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({
+      section: 'devices', id: 'tps-01', references: [], cycles_to_remove: [],
+    }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await read_station_config_references(SAME_ORIGIN_CONNECTION, 'devices', 'tps-01')
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/config/devices/tps-01/references`)
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'GET' })
   })
 
   it('allows device reference reads and device deletion through the Android bridge', async () => {
