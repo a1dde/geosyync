@@ -5,7 +5,7 @@ export type KolidaCommand =
   | { action: 'kolida_atr' | 'kolida_distance' | 'kolida_park' | 'kolida_stop' }
 
 export type StationCommandAction =
-  | KolidaCommand['action'] | 'reset_pending'
+  | KolidaCommand['action'] | 'reset_pending' | 'cancel_all_commands' | 'check_after_restart'
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
   | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
   | 'patch_config' | 'update_config_section' | 'update_device_config' | 'add_config_entry'
@@ -392,7 +392,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending|cancel-all|check-after-restart)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -1397,4 +1397,9 @@ export async function read_station_logs(
     throw new Error('Станция вернула некорректный вывод журнала.')
   }
   return response.result.lines.join('\n') || 'Журнал пуст.'
+}
+
+export async function kolida_recovery_action(connection: StationConnection, device_id: string, action: 'cancel-all' | 'check-after-restart'): Promise<{ok: true; result: {ok: boolean; message?: string; motion_blocked?: boolean}}> {
+  const id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${id}/${action}`, {method: 'POST'})
 }

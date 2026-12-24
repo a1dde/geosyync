@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 
 import {
-  execute_kolida_command, is_kolida_device, read_kolida_sequence,
+  kolida_recovery_action, execute_kolida_command, is_kolida_device, read_kolida_sequence,
   activate_station_telescope,
   aim_station_telescope,
   park_station_telescope,
@@ -208,6 +208,28 @@ async function run_kolida(action: 'kolida_atr' | 'kolida_distance' | 'kolida_sto
   }
 }
 
+async function recovery_action(action: 'cancel-all' | 'check-after-restart'): Promise<void> {
+  const device = selected_device.value
+  if (!device?.enabled || busy.value || !is_kolida_device(device)) return
+  const prompt = action === 'cancel-all'
+    ? 'Отменить локальную цель GEOSYNC? Это не очищает очередь прибора и не разблокирует движение.'
+    : 'Выполнить проверку углов и Face после физического перезапуска? Проверка не разблокирует движение.'
+  if (!window.confirm(prompt)) return
+  busy.value = true
+  message.value = ''
+  error.value = ''
+  try {
+    const response = await kolida_recovery_action(station_connection.value, device.id, action)
+    if (!response.result.ok) throw new Error('Проверка не завершена')
+    message.value = response.result.message || 'Операция завершена.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Операция не завершена.'
+  } finally {
+    busy.value = false
+    await refresh_pending_status()
+  }
+}
+
 async function reset_pending_command(): Promise<void> {
   const device = selected_device.value
   if (!station_connected.value || !device?.enabled || busy.value) return
@@ -328,6 +350,8 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
         </div>
         <div v-if="pending_command" class="pending-command-warning" role="status">
           <strong>Есть незавершённая команда.</strong> Новые движения могут быть заблокированы до проверки или сброса.
+          <button v-if="selected_device && is_kolida_device(selected_device)" class="btn btn-danger" type="button" :disabled="busy || !selected_device?.enabled" @click="recovery_action('cancel-all')">Отменить все локальные команды</button>
+          <button v-if="selected_device && is_kolida_device(selected_device)" class="btn" type="button" :disabled="busy || !selected_device?.enabled" @click="recovery_action('check-after-restart')">Проверить после перезапуска</button>
           <button class="btn btn-danger" type="button" :disabled="busy || !selected_device?.enabled" @click="reset_pending_command">Сбросить незавершённую команду</button>
         </div>
       </template>
