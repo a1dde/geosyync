@@ -215,6 +215,7 @@ const tps_rows = computed(() =>
   })),
 )
 const selected_tps = computed(() => tps_stations.data.value.find((station) => station.id === selected_tps_id.value) ?? null)
+
 const fixed_status_ids = computed(() => new Set(
   point_statuses.data.value
     .filter((status) => status.name.trim().toLowerCase() === 'fixed')
@@ -954,6 +955,7 @@ async function check_tps_motion(): Promise<void> {
     }
   }
 }
+
 
 onMounted(async () => {
   void catalogue.reload()

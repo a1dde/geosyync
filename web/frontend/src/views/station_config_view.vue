@@ -7,9 +7,10 @@ import StationResultPanel from '@/components/station_result_panel.vue'
 import CompactSelect from '@/components/compact_select.vue'
 import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
-  is_kolida_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
+  is_kolida_device, choose_default_tps_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
+  aim_station_telescope, park_station_telescope, read_station_telescope_face, set_station_telescope_face,
   delete_station_config_entry, reset_station_config,
-  read_station_config_section, read_station_config_schema, read_station_device_drivers,
+  read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
@@ -40,6 +41,7 @@ const message = ref('')
 const delete_dialog_open = ref(false)
 const delete_setup_choice = ref(false)
 const delete_target = ref<{ section: 'devices' | 'points' | 'cycles' | 'setups'; id: string } | null>(null)
+const delete_impact = ref<string[]>([])
 const creating = ref(false)
 const create_id = ref('')
 const create_name = ref('')
@@ -55,9 +57,11 @@ const create_height = ref('0')
 const create_device_kind = ref<'tps' | 'sensor'>('tps')
 const create_driver = ref('')
 const kolida_serial = ref('')
+const create_auto_activate = ref(false)
 const is_creating_kolida = computed(() => create_driver.value === 'kolida_kts591')
 watch(create_driver, () => {
   kolida_serial.value = ''
+  create_auto_activate.value = false
   if (is_creating_kolida.value) {
     create_connection_type.value = 'serial'
     create_baud.value = '9600'
@@ -76,6 +80,14 @@ const create_points = ref<Record<string, unknown>[]>([])
 const create_driver_catalog = ref<StationDeviceDriver[]>([])
 const create_drivers_loading = ref(false)
 const driver_catalog_error = ref('')
+const tps_remote_open = ref(false)
+const tps_step = ref('1')
+const tps_busy = ref(false)
+const tps_message = ref('')
+const tps_error = ref('')
+const tps_last_angles = ref<number[] | null>(null)
+const tps_current_face = ref<'face_i' | 'face_ii' | null>(null)
+const tps_face_angles = ref<number[] | null>(null)
 
 type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
 type FieldOption = { path: string; label: string }
@@ -108,7 +120,7 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
     ['connection.tcp_host', 'TCP-адрес'], ['connection.tcp_port', 'TCP-порт'],
     ['options.protocol_profile', 'Профиль GeoCOM'], ['options.kolida_serial', 'Серийный номер Kolida KTS-591'],
-    ['options.initialize', 'Инициализация при подключении'], ['options.setup_id', 'Стояние по умолчанию'],
+    ['options.initialize', 'Инициализация при подключении'], ['options.auto_activate', 'Автоматическая активация прибора'], ['options.setup_id', 'Стояние по умолчанию'],
     ['options.face_mode', 'Режим круга'], ['options.use_atr', 'Использовать ATR'],
     ['options.search_rad', 'Радиус поиска'], ['options.verify_aim', 'Проверять наведение'],
     ['options.allow_single_face', 'Разрешить измерение одним кругом'],
@@ -150,8 +162,9 @@ const schema_properties = computed<Record<string, any>>(() => {
   return model?.properties && typeof model.properties === 'object' ? model.properties : {}
 })
 const field_options = computed(() => {
-  const known = FIELD_OPTIONS[props.section].filter(field => !field.path.startsWith('options.kolida_')
+  const known = FIELD_OPTIONS[props.section].filter(field => (!field.path.startsWith('options.kolida_')
     || (selected.value && is_kolida_device(selected.value.value)))
+    && (field.path !== 'options.auto_activate' || selected_driver_supports_auto_activate.value))
   const known_paths = new Set(known.map((field) => field.path))
   const dynamic = Object.entries(schema_properties.value)
     .filter(([path, schema]) => !known_paths.has(path) && schema?.editable !== false && !schema?.alias_of)
@@ -185,7 +198,7 @@ const entries = computed<ConfigEntry[]>(() => {
       .filter((item) => {
         if (props.section !== 'devices' || !props.device_kind) return true
         const kind = String(item.kind ?? '').toLowerCase()
-        const tps = ['tps', 'leica', 'total_station'].includes(kind)
+        const tps = ['tps', 'leica', 'total_station', 'kolida'].includes(kind)
         return props.device_kind === 'tps' ? tps : !tps
       })
       .map((item) => ({ id: String(item.id ?? ''), label: String(item.name ?? item.id ?? 'Элемент'), value: item }))
@@ -198,7 +211,8 @@ const entries = computed<ConfigEntry[]>(() => {
   }
   return [{ id: '', label: props.title, value: record }]
 })
-const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value) ?? entries.value[0] ?? null)
+const selected = computed(() => entries.value.find((entry) => entry.id === selected_id.value)
+  ?? (props.section === 'devices' && props.device_kind === 'tps' ? null : entries.value[0] ?? null))
 const is_collection = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
 const can_create_entry = computed(() => ['devices', 'points', 'setups', 'cycles'].includes(props.section))
 const available_create_drivers = computed(() => create_driver_catalog.value
@@ -208,13 +222,126 @@ const selected_create_driver = computed(() =>
   available_create_drivers.value.find((driver) => driver.key === create_driver.value) ?? null)
 const patch_driver_kind = computed<'sensor' | 'tps'>(() => {
   const kind = String(selected.value?.value.kind ?? '').toLowerCase()
-  return ['tps', 'leica', 'total_station'].includes(kind) ? 'tps' : 'sensor'
+  return ['tps', 'leica', 'total_station', 'kolida'].includes(kind) ? 'tps' : 'sensor'
 })
 const available_patch_drivers = computed(() => create_driver_catalog.value
   .filter((driver) => driver.device_kind === patch_driver_kind.value && driver.descriptor_available !== false)
   .slice().sort((left, right) => left.name.localeCompare(right.name, 'ru')))
 const selected_patch_driver = computed(() =>
   available_patch_drivers.value.find((driver) => driver.key === editor_text.value) ?? null)
+const selected_tps_driver = computed(() => {
+  const key = String(selected.value?.value.driver ?? '')
+  return create_driver_catalog.value.find((item) => item.key === key) ?? null
+})
+const selected_tps_is_kolida = computed(() => !!selected.value && is_kolida_device(selected.value.value))
+const selected_tps_capabilities = computed(() => {
+  const driver = selected_tps_driver.value
+  const caps = driver?.capabilities
+  const kolida = selected_tps_is_kolida.value
+  return {
+    aiming: caps?.supports_aiming === true || driver?.supports_aiming === true || kolida,
+    parking: caps?.supports_parking === true || driver?.supports_parking === true || kolida,
+    autoActivation: caps?.supports_auto_activation === true || driver?.supports_auto_activation === true,
+  }
+})
+const selected_driver_supports_auto_activate = computed(() => selected_tps_capabilities.value.autoActivation)
+const tps_step_is_valid = computed(() => {
+  const step = Number(tps_step.value)
+  return Number.isFinite(step) && step >= 0.001 && step <= 5
+})
+
+async function set_tps_auto_activation(enabled: boolean): Promise<void> {
+  if (!selected.value || !selected_tps_capabilities.value.autoActivation || saving.value) return
+  saving.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    await patch_station_config(station_connection.value, 'devices', { options: { auto_activate: enabled } }, selected.value.id)
+    await load()
+    message.value = enabled ? 'Автоматическая активация GeoCOM включена.' : 'Автоматическая активация GeoCOM отключена.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось изменить автоматическую активацию GeoCOM.'
+  } finally { saving.value = false }
+}
+
+async function refresh_tps_face(): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value) return
+  tps_busy.value = true
+  tps_error.value = ''
+  try {
+    const response = await read_station_telescope_face(station_connection.value, device.id)
+    if (!response?.ok || !response.result?.face) throw new Error('Field_Node не смог определить текущую сторону трубы.')
+    tps_current_face.value = response.result.face
+    tps_face_angles.value = response.result.angles_rad ?? null
+  } catch (cause) {
+    tps_current_face.value = null
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось прочитать Face тахеометра.'
+  } finally { tps_busy.value = false }
+}
+
+async function change_tps_face(face: 'face_i' | 'face_ii'): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value) return
+  if (!window.confirm(`Переключить тахеометр на Face ${face === 'face_i' ? 'I' : 'II'}?`)) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  try {
+    const response = await set_station_telescope_face(station_connection.value, device.id, face)
+    if (!response?.ok || response.result?.face !== face) throw new Error('Field_Node не подтвердил переключение Face.')
+    tps_current_face.value = response.result.face
+    tps_face_angles.value = response.result.angles_rad ?? null
+    tps_message.value = `Тахеометр переключён на Face ${face === 'face_i' ? 'I' : 'II'}.`
+  } catch (cause) {
+    tps_current_face.value = null
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось переключить Face.'
+  } finally { tps_busy.value = false }
+}
+
+function open_tps_remote(): void {
+  tps_remote_open.value = true
+  tps_current_face.value = null
+  void refresh_tps_face()
+}
+
+async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'park'): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value || saving.value) return
+  const aiming = operation !== 'park'
+  if (aiming && !selected_tps_capabilities.value.aiming) {
+    tps_error.value = 'Драйвер не объявляет поддержку позиционирования.'
+    return
+  }
+  if (operation === 'park' && !selected_tps_capabilities.value.parking) {
+    tps_error.value = 'Драйвер не объявляет поддержку парковки.'
+    return
+  }
+  const step = Number(tps_step.value)
+  if (aiming && (!Number.isFinite(step) || step < 0.001 || step > 5)) {
+    tps_error.value = 'Шаг должен быть в диапазоне от 0,001° до 5°.'
+    return
+  }
+  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  try {
+    const response = operation === 'park'
+      ? await park_station_telescope(station_connection.value, device.id)
+      : await aim_station_telescope(station_connection.value, device.id,
+        operation === 'left' ? -step : operation === 'right' ? step : 0,
+        operation === 'up' ? -step : operation === 'down' ? step : 0)
+    const payload = response as { ok?: boolean; result?: { ok?: boolean; verified?: boolean; after_rad?: number[]; parked_downward?: boolean } } | null
+    if (!payload || payload.ok !== true || payload.result?.ok !== true) throw new Error('Field_Node не подтвердил выполнение команды.')
+    if (operation === 'park' && payload.result.parked_downward !== true) throw new Error('Field_Node не подтвердил парковку.')
+    if (aiming && payload.result.verified !== true) throw new Error('Прибор не подтвердил достижение целевого угла.')
+    if (Array.isArray(payload.result.after_rad)) tps_last_angles.value = payload.result.after_rad
+    tps_message.value = operation === 'park' ? 'Парковка подтверждена Field_Node.' : `Позиционирование на шаг ${step}° выполнено и проверено.`
+  } catch (cause) {
+    tps_error.value = cause instanceof Error ? cause.message : 'Команда тахеометру не выполнена.'
+  } finally { tps_busy.value = false }
+}
 watch(create_device_kind, () => { create_driver.value = '' })
 
 
@@ -247,7 +374,7 @@ const field_is_array = computed(() => ['point_ids', 'sensor_ids'].includes(field
   || schema_type.value === 'array'
   || (Array.isArray(selected_field_value.value)
     && selected_field_value.value.every((item) => typeof item === 'string')))
-const field_is_boolean = computed(() => ['park_after_cycle'].includes(field_path.value)
+const field_is_boolean = computed(() => ['park_after_cycle', 'options.auto_activate'].includes(field_path.value)
   || typeof selected_field_value.value === 'boolean' || schema_type.value === 'boolean')
 const field_is_number = computed(() => typeof selected_field_value.value === 'number' || ['number', 'integer'].includes(schema_type.value))
 const field_is_secret = computed(() => is_secret_field(field_path.value.split('.').at(-1) ?? ''))
@@ -312,6 +439,7 @@ async function open_create_entry(): Promise<void> {
   create_point_ids.value = []
   create_sensor_ids.value = []
   create_enabled.value = false
+  create_auto_activate.value = false
   create_interval.value = '600'
   if (props.section === 'cycles') {
     const [device_data, point_data] = await Promise.all([
@@ -369,10 +497,10 @@ async function create_entry(): Promise<void> {
       }
       entry = { id: create_id.value.trim(), kind: is_creating_kolida.value ? 'tps' : create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
-        options: is_creating_kolida.value ? {
-          protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value,
-          initialize: false, automatic_activation: false, face_mode: 'face_i',
-        } : {} }
+        options: {
+          ...(is_creating_kolida.value ? { protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value, initialize: false, face_mode: 'face_i' } : {}),
+          auto_activate: selected_create_driver.value.supports_auto_activation === true && create_auto_activate.value,
+        } }
     } else if (props.section === 'cycles') {
       const interval = Number(create_interval.value)
       if (!Number.isInteger(interval) || interval < 1) throw new Error('Интервал цикла должен быть целым числом больше нуля.')
@@ -428,6 +556,17 @@ async function delete_entry(): Promise<void> {
   const section = props.section as 'devices' | 'points' | 'cycles' | 'setups'
   const id = selected.value.id
   if (section === 'devices') {
+    saving.value = true; error.value = ''; delete_impact.value = []
+    try {
+      const preview = await read_station_config_references(station_connection.value, 'devices', id)
+      delete_impact.value = [
+        ...(preview.references || []).map((item) => `${item.type === 'cycle' ? 'Цикл' : 'Setup'}: ${item.name || item.id}`),
+        ...(preview.cycles_to_remove || []).map((cycle_id) => `Будет удалён пустой цикл: ${cycle_id}`),
+      ]
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : 'Не удалось проверить связанные конфигурации.'
+      return
+    } finally { saving.value = false }
     delete_target.value = { section, id }
     delete_setup_choice.value = false
     delete_dialog_open.value = true
@@ -441,13 +580,18 @@ async function execute_delete(section: 'devices' | 'points' | 'cycles' | 'setups
   try {
     if (section === 'devices') {
       saving.value = true; error.value = ''; message.value = ''
-      const result = await delete_station_config_entry(station_connection.value, section, id, { delete_setup })
-      output_result.value = redact_secrets(result)
-      message.value = `Устройство ${id} удалено${delete_setup ? ' вместе с Setup' : '; Setup сохранён'}.`
-      delete_dialog_open.value = false
-      delete_target.value = null
-      await load()
-      saving.value = false
+      try {
+        const result = await delete_station_config_entry(station_connection.value, section, id, { delete_setup })
+        output_result.value = redact_secrets(result)
+        message.value = `Устройство ${id} удалено${delete_setup ? ' вместе с Setup' : '; Setup сохранён'}.`
+        delete_dialog_open.value = false
+        delete_target.value = null
+        await load()
+      } catch (cause) {
+        error.value = cause instanceof Error ? cause.message : 'Не удалось удалить устройство.'
+      } finally {
+        saving.value = false
+      }
       return
     } else if (section === 'points') {
       const [cycles_raw, setups_raw] = await Promise.all([
@@ -478,7 +622,7 @@ Setup: ${affected_setups.map(([key]) => key).join(', ') || 'нет'}
     error.value = cause instanceof Error ? cause.message : 'Не удалось проверить связанные конфигурации.'
     return
   }
-  if (!window.confirm(`Удалить ${section}: ${selected.value.label} (${id})?${impact}
+  if (!window.confirm(`Удалить ${section}: ${selected.value?.label ?? id} (${id})?${impact}
 
 Операция изменит конфигурацию станции.`)) return
   saving.value = true; error.value = ''; message.value = ''
@@ -534,8 +678,15 @@ async function load(): Promise<void> {
       driver_catalog_error.value = ''
     }
     const previous_id = selected_id.value
-    selected_id.value = entries.value.some((entry) => entry.id === previous_id)
-      ? previous_id : (entries.value[0]?.id ?? '')
+    if (props.section === 'devices' && props.device_kind === 'tps') {
+      selected_id.value = choose_default_tps_device(
+        entries.value.map((entry) => entry.value as import('@/api/station_client').StationDevice),
+        previous_id,
+      )
+    } else {
+      selected_id.value = entries.value.some((entry) => entry.id === previous_id)
+        ? previous_id : (entries.value[0]?.id ?? '')
+    }
     field_path.value = ''
     patch_json.value = 'null'
   } catch (cause) {
@@ -720,6 +871,54 @@ onMounted(load)
       <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
       <p v-else-if="message" class="notice">{{ message }}</p>
       <p v-if="loading" class="muted">Загрузка конфигурации…</p>
+      <section v-if="!loading && section === 'devices' && device_kind === 'tps' && selected" class="panel tps-config-controls">
+        <div class="tps-config-heading">
+          <div><h2>Управление тахеометром</h2><p class="muted">{{ selected.label }} · {{ selected.id }}</p></div>
+          <button class="btn btn-primary" type="button" :disabled="selected.value.enabled !== true" @click="open_tps_remote">Ручное управление</button>
+        </div>
+        <div class="tps-config-actions">
+          <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
+            :disabled="selected.value.enabled !== true || tps_busy || saving" @click="run_tps_control('park')">Парковка</button>
+          <label v-if="selected_tps_capabilities.autoActivation" class="boolean-editor">
+            <input type="checkbox" :checked="read_path(selected.value, 'options.auto_activate') === true"
+              :disabled="saving || selected.value.enabled !== true"
+              @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
+            Автоматическая активация GeoCOM
+          </label>
+          <span v-else-if="selected_tps_is_kolida" class="muted">Для Kolida KTS-591 автоматическая активация GeoCOM не требуется.</span>
+        </div>
+        <p v-if="tps_message" class="notice" role="status">{{ tps_message }}</p>
+        <p v-if="tps_error" class="notice notice-error" role="alert">{{ tps_error }}</p>
+      </section>
+      <Teleport to="body">
+        <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
+          <section class="panel tps-remote-modal" role="dialog" aria-modal="true" aria-label="Ручное управление тахеометром">
+            <header class="tps-modal-header"><div><h2>Пульт ручного управления</h2><p class="muted">{{ selected?.label }} · {{ selected?.id }} · {{ selected?.value.driver }}</p></div><button class="btn" type="button" aria-label="Закрыть пульт" @click="tps_remote_open = false">✕</button></header>
+            <section class="tps-face-control" aria-label="Сторона трубы">
+              <div><strong>Текущий Face:</strong> <span :class="tps_current_face ? 'tps-face-known' : 'tps-face-unknown'">{{ tps_current_face === 'face_i' ? 'Face I' : tps_current_face === 'face_ii' ? 'Face II' : 'не определён' }}</span></div>
+              <div class="tps-face-actions">
+                <button class="btn" type="button" :disabled="tps_busy" @click="refresh_tps_face">Обновить Face</button>
+                <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_i' }" :disabled="tps_busy || tps_current_face === 'face_i'" @click="change_tps_face('face_i')">Face I</button>
+                <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_ii' }" :disabled="tps_busy || tps_current_face === 'face_ii'" @click="change_tps_face('face_ii')">Face II</button>
+              </div>
+            </section>
+            <label class="tps-step-field">Шаг поворота, градусы<input v-model="tps_step" type="number" min="0.001" max="5" step="0.001" :disabled="tps_busy" /></label>
+            <div class="tps-remote-pad" aria-label="Пульт поворота">
+              <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button><span></span>
+              <button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Поворот влево" @click="run_tps_control('left')">◀</button>
+              <span class="tps-pad-center">ШАГ</span>
+              <button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Поворот вправо" @click="run_tps_control('right')">▶</button>
+              <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вниз" @click="run_tps_control('down')">▼</button><span></span>
+            </div>
+            <button v-if="selected_tps_capabilities.parking" class="btn btn-danger tps-park-button" type="button" :disabled="tps_busy" @click="run_tps_control('park')">Парковка</button>
+            <p v-if="tps_busy" class="muted" role="status">Ожидание подтверждения от тахеометра…</p>
+            <p v-if="tps_message" class="notice" role="status">{{ tps_message }}</p>
+            <p v-if="tps_error" class="notice notice-error" role="alert">{{ tps_error }}</p>
+            <p v-if="tps_last_angles" class="muted">Последние подтверждённые углы: Hz {{ tps_last_angles[0].toFixed(6) }} рад · V {{ tps_last_angles[1].toFixed(6) }} рад</p>
+            <p v-if="!selected_tps_capabilities.aiming" class="notice notice-error">Этот драйвер не предоставляет позиционирование.</p>
+          </section>
+        </div>
+      </Teleport>
       <div v-if="!loading" class="config-layout">
         <section class="panel config-list">
           <h2 class="config-fixed-heading">Поля конфигурации</h2>
@@ -847,6 +1046,8 @@ onMounted(load)
               <input v-model.trim="kolida_serial" inputmode="numeric" autocomplete="off" required />
             </label>
             <label v-else><span class="field-label">Тип подключения</span><CompactSelect v-model="create_connection_type" :options="[{value:'serial',label:'Последовательный порт'},{value:'tcp',label:'TCP/IP'}]" /></label>
+            <label v-if="selected_create_driver?.supports_auto_activation === true" class="boolean-editor"><input v-model="create_auto_activate" type="checkbox" /> Автоматическая активация прибора <small>Field_Node выполнит процедуру активации, предусмотренную выбранным драйвером, при подключении или инициализации.</small></label>
+            <p v-else-if="create_device_kind === 'tps' && create_driver" class="muted">Выбранный драйвер не объявляет поддержку автоматической активации. Leica GeoCOM-команды отправляться не будут.</p>
             <template v-if="create_connection_type === 'serial'"><label><span class="field-label">Порт</span><input v-model="create_serial_port" /></label><label><span class="field-label">Скорость (baud)</span><input v-model="create_baud" type="number" /></label><label><span class="field-label">Адрес шины</span><input v-model="create_bus_address" type="number" /></label></template>
             <template v-else><label><span class="field-label">IP / Host</span><input v-model="create_host" /></label><label><span class="field-label">TCP-порт</span><input v-model="create_port" type="number" /></label></template>
             <p class="muted">Новая запись сохраняется выключенной. Setup будет создан автоматически с ID устройства. Точка в Setup не назначается: её можно выбрать позже в разделе Setups.</p>
@@ -877,15 +1078,36 @@ onMounted(load)
       <section class="panel delete-confirm" role="dialog" aria-modal="true" aria-labelledby="delete-device-title">
         <h2 id="delete-device-title">Удалить устройство {{ delete_target.id }}?</h2>
         <p>Конфигурация устройства будет удалена со станции, драйвер остановлен, а ссылки в циклах очищены. История измерений сохранится.</p>
+        <div class="delete-impact"><b>Связанные объекты</b><ul v-if="delete_impact.length"><li v-for="item in delete_impact" :key="item">{{ item }}</li></ul><p v-else class="muted">Связанных объектов не найдено.</p></div>
         <label class="create-check"><input v-model="delete_setup_choice" type="checkbox" /> Удалить также связанный Setup</label>
         <p class="muted">По умолчанию Setup сохраняется вместе с его ID и параметрами.</p>
-        <div class="config-actions"><button class="btn" type="button" :disabled="saving" @click="delete_dialog_open = false; delete_target = null">Отмена</button><button class="btn btn-primary" type="button" :disabled="saving" @click="execute_delete(delete_target!.section, delete_target!.id, delete_setup_choice)">{{ saving ? 'Удаление…' : 'Удалить устройство' }}</button></div>
+        <div class="config-actions"><button class="btn" type="button" :disabled="saving" @click="delete_dialog_open = false; delete_target = null; delete_impact = []">Отмена</button><button class="btn btn-primary" type="button" :disabled="saving" @click="execute_delete(delete_target!.section, delete_target!.id, delete_setup_choice)">{{ saving ? 'Удаление…' : 'Удалить устройство' }}</button></div>
       </section>
     </div>
   </section>
 </template>
 
 <style scoped>
+
+.tps-config-controls { display:grid; gap:10px; margin-bottom:14px; }
+.tps-config-heading,.tps-modal-header { display:flex; align-items:center; justify-content:space-between; gap:14px; }
+.tps-config-heading h2,.tps-modal-header h2,.tps-modal-header p { margin:0; }
+.tps-config-actions { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+.tps-config-controls .btn-danger,.tps-park-button { background:var(--danger,#a83232); color:#fff; }
+.tps-modal-backdrop { position:fixed; inset:0; z-index:2200; display:grid; place-items:center; padding:16px; background:rgba(8,16,26,.62); }
+.tps-remote-modal { width:min(520px,100%); max-height:90vh; overflow:auto; display:grid; gap:16px; padding:22px; border-radius:16px; background:var(--surface,#fff); box-shadow:0 24px 80px rgba(0,0,0,.35); }
+.tps-face-control { display:grid; gap:9px; padding:12px; border:1px solid var(--border,#d8dee6); border-radius:10px; background:var(--surface-subtle,#f6f8fa); }
+.tps-face-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.tps-face-known { font-weight:700; color:var(--success,#16834a); }
+.tps-face-unknown { font-weight:700; color:var(--danger,#a83232); }
+.tps-step-field { display:grid; gap:6px; }
+.tps-step-field input { width:100%; }
+.tps-remote-pad { display:grid; grid-template-columns:repeat(3,minmax(54px,1fr)); gap:10px; width:min(100%,290px); margin:0 auto; }
+.tps-remote-pad .btn { min-height:62px; font-size:22px; touch-action:manipulation; }
+.tps-pad-center { display:grid; place-items:center; font-size:11px; font-weight:700; color:var(--text-secondary); }
+.tps-park-button { width:100%; }
+@media(max-width:600px) { .tps-config-heading,.tps-modal-header { align-items:flex-start; } .tps-config-heading { flex-direction:column; } }
+
 .delete-confirm-backdrop { position:fixed; inset:0; z-index:1000; display:grid; place-items:center; padding:16px; background:rgba(0,0,0,.48); }
 .delete-confirm { width:min(520px,100%); display:grid; gap:12px; padding:20px; }
 .delete-confirm h2,.delete-confirm p { margin:0; }

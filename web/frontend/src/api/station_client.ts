@@ -8,7 +8,7 @@ export type StationCommandAction =
   | KolidaCommand['action'] | 'reset_pending'
   | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
   | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
-  | 'patch_config' | 'update_config_section' | 'update_device_config'
+  | 'patch_config' | 'update_config_section' | 'update_device_config' | 'add_config_entry'
   | 'delete_measurements' | 'clear_logs' | 'delete_config_entry' | 'reset_config'
 
 export type StationConnection = {
@@ -69,6 +69,7 @@ export type StationDevice = {
   /** Device options include setup_id; Field_Node keeps it equal to id. */
   options?: Record<string, unknown>
 }
+
 
 export type StationDeviceConfigResult = {
   updated: boolean
@@ -152,6 +153,11 @@ export type StationDeviceDriver = {
   observations: string[]
   link_modes: string[]
   descriptor_available?: boolean
+  capabilities?: Record<string, boolean>
+  supports_activation?: boolean
+  supports_auto_activation?: boolean
+  supports_parking?: boolean
+  supports_aiming?: boolean
 }
 
 export type StationSensorDriver = {
@@ -370,7 +376,8 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       `${STATION_API_PREFIX}/sensors/drivers`, `${STATION_API_PREFIX}/devices/drivers`,
       `${STATION_API_PREFIX}/config/schema`,
     ].includes(path) || config_section.test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/config/(?:points|cycles|setups)/${encoded_id}/references$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|cycles|setups)/${encoded_id}/references$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/face$`).test(path)
       || recent_data.test(path)
   }
   if (method === 'PATCH') {
@@ -385,7 +392,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -419,6 +426,8 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
     return count === 2 && ['kolida_atr', 'kolida_distance', 'kolida_park', 'kolida_stop'].includes(body.action)
   }
   if (body.action === 'delete_measurements' || body.action === 'clear_logs') return Object.keys(body.payload).length === 0
+  if (body.action === 'add_config_entry') return ['cycles', 'points', 'setups'].includes(String(body.payload.section))
+    && _is_record(body.payload.entry) && Object.keys(body.payload.entry).length > 0
   if (body.action === 'delete_config_entry') return ['devices','points','cycles','setups'].includes(String(body.payload.section))
     && typeof body.payload.item_id === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.item_id)
   if (body.action === 'reset_config') return ['points','cycles','setups','all'].includes(String(body.payload.section))
@@ -539,7 +548,7 @@ async function _read_response<T>(status: number, response_body: string, secret =
 function translate_station_error(detail: string): string {
   const messages: [RegExp, string][] = [
     [/previous position unverified|Previous KTS-591|KTS-591 recovery|KTS-591 face change recovery/i,
-      'Предыдущая команда не подтверждена. Проверьте прибор и нажмите «Сбросить незавершённую команду» на вкладке Kolida KTS-591.'],
+      'Предыдущая команда не подтверждена. Проверьте прибор и нажмите «Сбросить незавершённую команду» в разделе «Ручное управление».'],
     [/KTS-591 off target|Unverified positioning response/i, 'Прибор не подтвердил наведение. Проверьте положение трубы и журнал станции.'],
     [/Circle and zenith angle disagree|KTS-591 circle and face disagree/i, 'Положение круга не соответствует вертикальному углу. Проверьте прибор.'],
     [/KTS-591 invalid or stale|KTS-591 invalid parking angles/i, 'Не удалось получить свежие показания углов. Проверьте связь с прибором.'],
@@ -642,6 +651,14 @@ export async function read_station_device_drivers(connection: StationConnection)
       observations: item.observations, link_modes: item.link_modes,
       ...(typeof item.descriptor_available === 'boolean'
         ? { descriptor_available: item.descriptor_available } : {}),
+      ...(_is_record(item.capabilities)
+        ? { capabilities: Object.fromEntries(Object.entries(item.capabilities)
+          .filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')) }
+        : {}),
+      ...(typeof item.supports_activation === 'boolean' ? { supports_activation: item.supports_activation } : {}),
+      ...(typeof item.supports_auto_activation === 'boolean' ? { supports_auto_activation: item.supports_auto_activation } : {}),
+      ...(typeof item.supports_parking === 'boolean' ? { supports_parking: item.supports_parking } : {}),
+      ...(typeof item.supports_aiming === 'boolean' ? { supports_aiming: item.supports_aiming } : {}),
     }
   })
 }
@@ -709,8 +726,8 @@ export async function read_station_devices(connection: StationConnection): Promi
     }
     const options = Object.fromEntries(
       Object.entries(_is_record(record.options) ? record.options : {}).filter(([key, value]) =>
-        ['protocol_profile', 'kolida_serial', 'setup_id', 'model', 'instrument_model'].includes(key)
-        && typeof value === 'string'),
+        (['protocol_profile', 'kolida_serial', 'setup_id', 'model', 'instrument_model'].includes(key)
+          && typeof value === 'string') || (key === 'auto_activate' && typeof value === 'boolean')),
     )
     return {
       id: record.id,
@@ -730,6 +747,23 @@ export function is_kolida_device(device: Record<string, unknown>): boolean {
     || [device.name, device.model, options.model, options.instrument_model].some(
       (value) => /kts[-_ ]?591/i.test(String(value ?? '')),
     )
+}
+
+/**
+ * Pick a safe default for TPS controls. Never silently target the first COM
+ * device when several instruments are configured: prefer a unique KTS-591,
+ * otherwise auto-select only when there is exactly one enabled TPS.
+ */
+export function choose_default_tps_device(
+  devices: StationDevice[],
+  current_id = '',
+): string {
+  const enabled = devices.filter((device) => device.enabled
+    && ['tps', 'total_station', 'leica', 'kolida'].includes(String(device.kind).toLowerCase()))
+  if (current_id && enabled.some((device) => device.id === current_id)) return current_id
+  const kolida = enabled.filter((device) => is_kolida_device(device))
+  if (kolida.length === 1) return kolida[0]!.id
+  return enabled.length === 1 ? enabled[0]!.id : ''
 }
 
 export function has_kolida_aim(point: StationPoint | undefined, mode: unknown): boolean {
@@ -753,6 +787,30 @@ export function get_kolida_cycle_error(
   if (!Array.isArray(cycle.point_ids) || !cycle.point_ids.length) return 'Выберите пункты цикла.'
   const missing = cycle.point_ids.filter(key => !has_kolida_aim(points.find(point => point.id === key), cycle.face_mode))
   return missing.length ? 'Сначала выполните Learn для пунктов ' + missing.join(', ') : ''
+}
+
+export async function verify_kolida_device(
+  connection: StationConnection, device_id: string, serial: string,
+): Promise<void> {
+  const devices = await read_station_devices(connection)
+  const matches = devices.filter(item => item.id === device_id)
+  const device = matches[0]
+  if (matches.length !== 1 || !device?.enabled || !is_kolida_device(device)
+    || !/^[0-9]+$/.test(serial) || device.options?.kolida_serial !== serial) {
+    throw new Error('Конфигурация KTS-591 изменилась. Обновите список и сверьте серийный номер.')
+  }
+  const { leica_sessions } = await read_station_status(connection)
+  const session = _is_record(leica_sessions) ? leica_sessions[device_id] : null
+  if (!_is_record(session) || session.driver !== 'kolida_kts591' || session.device_id !== device_id
+    || session.available === false) {
+    throw new Error('Станция не подтвердила активный драйвер KTS-591.')
+  }
+  if ((session.kolida_pending && session.recovery_available !== true) || session.motion_stop_required) {
+    throw new Error('Предыдущая операция не подтверждена. Проверьте прибор и нажмите «Сбросить незавершённую команду» в разделе «Ручное управление».')
+  }
+  if ((!Array.isArray(session.face_modes) || !session.face_modes.includes('face_i'))) {
+    throw new Error('Драйвер станции не подтвердил поддержку измерений на круге I.')
+  }
 }
 
 export async function read_kolida_sequence(
@@ -779,7 +837,7 @@ export async function read_kolida_sequence(
     return session.next_sequence
   }
   if (has_pending) {
-    throw new Error('Предыдущая команда не подтверждена. Проверьте прибор и нажмите «Сбросить незавершённую команду» на вкладке Kolida KTS-591.')
+    throw new Error('Предыдущая команда не подтверждена. Проверьте прибор и нажмите «Сбросить незавершённую команду» в разделе «Ручное управление».')
   }
   if (operation !== 'manual' && (!Array.isArray(session.face_modes) || !session.face_modes.includes('face_i'))) {
     throw new Error('Драйвер станции не подтвердил поддержку измерений на круге I.')
@@ -1045,9 +1103,30 @@ export async function create_station_config_entry(
   section: Extract<StationConfigSection, 'cycles' | 'points' | 'setups'>,
   entry: Record<string, unknown>,
 ): Promise<unknown> {
+  // Android uses the same Field_Node command contract as the browser API,
+  // routed through the restricted native bridge. Field_Node remains the sole
+  // owner of validation and persistence for configuration entries.
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'add_config_entry', { section, entry })
+  }
   return station_request<unknown>(connection, `${STATION_API_PREFIX}/config/${section}`, {
     method: 'POST', body: entry,
   })
+}
+
+export async function read_station_config_references(
+  connection: StationConnection,
+  section: Extract<StationConfigSection, 'devices' | 'points' | 'cycles' | 'setups'>,
+  item_id: string,
+): Promise<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }> {
+  const safe_id = String(item_id).trim()
+  if (!safe_id) throw new Error('Не указан идентификатор конфигурации.')
+  if (window.GeosyncStationBridge) {
+    return run_station_command(connection, 'get_config_references', { section, item_id: safe_id }) as Promise<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>
+  }
+  return station_request<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>(connection,
+    `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}/references`,
+    { method: 'GET' })
 }
 
 export async function delete_station_config_entry(
@@ -1197,6 +1276,71 @@ function _validate_station_id(value: string, label: string): string {
     throw new Error(`${label} содержит неподдерживаемые символы.`)
   }
   return encodeURIComponent(value)
+}
+
+export async function aim_station_telescope(
+  connection: StationConnection,
+  device_id: string,
+  horizontal_delta_deg: number,
+  vertical_delta_deg: number,
+): Promise<{ ok: true; result: Record<string, unknown> }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  if (!Number.isFinite(horizontal_delta_deg) || !Number.isFinite(vertical_delta_deg)
+    || Math.abs(horizontal_delta_deg) > 5 || Math.abs(vertical_delta_deg) > 5
+    || (horizontal_delta_deg !== 0 && Math.abs(horizontal_delta_deg) < 0.001)
+    || (vertical_delta_deg !== 0 && Math.abs(vertical_delta_deg) < 0.001)
+    || (horizontal_delta_deg === 0 && vertical_delta_deg === 0)) {
+    throw new Error('Недопустимый шаг управления тахеометром.')
+  }
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/aim`, {
+    method: 'POST',
+    body: { horizontal_delta_deg, vertical_delta_deg },
+  })
+}
+
+export async function activate_station_telescope(
+  connection: StationConnection, device_id: string,
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/activate`, { method: 'POST' })
+}
+
+export async function read_station_telescope_face(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, { method: 'GET' })
+}
+
+export async function set_station_telescope_face(
+  connection: StationConnection, device_id: string, face: 'face_i' | 'face_ii',
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, {
+    method: 'POST', body: { face },
+  })
+}
+
+export async function reset_station_telescope_pending(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { ok: boolean; reset: boolean; reason?: string; message?: string } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  const response = await station_request<unknown>(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/reset-pending`, { method: 'POST' })
+  const result = _is_record(response) && response.ok === true ? response.result : null
+  if (_is_record(result) && result.reason === 'no_pending_command') {
+    return { ok: true, result: { ok: false, reset: false, reason: 'no_pending_command' } }
+  }
+  if (!_is_record(result) || result.device_id !== device_id || result.ok !== true || result.reset !== true) {
+    throw new Error('Станция не подтвердила остановку и сброс. Проверьте прибор и журнал.')
+  }
+  return { ok: true, result: { ok: true, reset: true, message: typeof result.message === 'string' ? result.message : undefined } }
+}
+
+export async function park_station_telescope(
+  connection: StationConnection, device_id: string,
+): Promise<unknown> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/park`, { method: 'POST' })
 }
 
 export async function learn_station_point(

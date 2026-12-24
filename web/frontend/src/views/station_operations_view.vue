@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import KolidaPanel from '@/components/kolida_panel.vue'
 import PageHeader from '@/components/page_header.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 import {
-  get_kolida_cycle_error, has_kolida_aim, read_kolida_sequence,
+  get_kolida_cycle_error, has_kolida_aim, verify_kolida_device,
   is_kolida_device, learn_station_point, measure_station_point, read_station_cycles, read_station_devices,
   read_station_points, read_station_setups, run_station_cycle,
   type StationCycle, type StationDevice, type StationPoint, type StationSetup,
@@ -12,7 +11,7 @@ import {
 import { station_connected, station_connection } from '@/api/station_session'
 import { publish_station_output } from '@/api/station_output'
 
-type Mode = 'kolida' | 'learn' | 'measure' | 'cycle'
+type Mode = 'learn' | 'measure' | 'cycle'
 const mode = ref<Mode>('learn')
 const devices = ref<StationDevice[]>([])
 const points = ref<StationPoint[]>([])
@@ -24,6 +23,7 @@ const setup_id = ref('')
 const cycle_id = ref('')
 const face_mode = ref('per_point_two_face')
 const use_atr = ref(true)
+const allow_partial = ref(false)
 const point_name = ref('')
 const numeric_id = ref('')
 const create_if_missing = ref(false)
@@ -31,6 +31,18 @@ const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
 const result = ref<unknown>(null)
+const partial_faces = computed(() => {
+  const response = result.value
+  if (!response || typeof response !== 'object') return []
+  const data = 'result' in response ? response.result : response
+  if (!data || typeof data !== 'object') return []
+  const rows = 'measurements' in data && Array.isArray(data.measurements) ? data.measurements : [data]
+  return rows.flatMap(row => {
+    if (!row?.face_errors || typeof row.face_errors !== 'object') return []
+    return Object.keys(row.face_errors).map(key =>
+      `${row.point_id ?? ''} · нет измерения на круге ${key === 'face_i' ? 'I' : 'II'}`)
+  })
+})
 const result_title = ref('Результат операции')
 const tps_devices = computed(() => devices.value.filter((item) => ['tps','leica','total_station'].includes(item.kind.toLowerCase())))
 const kolida_devices = computed(() => tps_devices.value.filter(is_kolida_device))
@@ -61,6 +73,7 @@ onBeforeUnmount(() => { is_mounted = false })
 watch([device_id, is_kolida_point], () => {
   if (is_kolida_point.value) {
     face_mode.value = 'per_point_two_face'
+    allow_partial.value = false
     setup_id.value = String(kolida_target.value?.options?.setup_id || device_id.value)
     use_atr.value = true
   } else {
@@ -69,7 +82,7 @@ watch([device_id, is_kolida_point], () => {
     setup_id.value = setups.value.find(item => item.id === device_id.value)?.id ?? setups.value[0]?.id ?? ''
   }
 })
-watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, use_atr, point_name,
+watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, use_atr, allow_partial, point_name,
   numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false })
 const kolida_issue = computed(() => {
   const device = kolida_target.value
@@ -90,7 +103,7 @@ const kolida_issue = computed(() => {
 const can_submit = computed(() => station_connected.value && !busy.value && !loading.value && !kolida_issue.value
   && (mode.value === 'cycle'
     ? enabled_cycles.value.some(item => item.id === cycle_id.value)
-    : mode.value !== 'kolida' && tps_devices.value.some(item => item.enabled && item.id === device_id.value) && !!point_id.value && !!setup_id.value))
+    : tps_devices.value.some(item => item.enabled && item.id === device_id.value) && !!point_id.value && !!setup_id.value))
 
 async function load(): Promise<void> {
   if (!station_connected.value) return
@@ -105,7 +118,6 @@ async function load(): Promise<void> {
     points.value = next_points
     setups.value = next_setups
     cycles.value = next_cycles
-    if (!kolida_devices.value.length && mode.value === 'kolida') mode.value = 'learn'
     if (!tps_devices.value.some((item) => item.id === device_id.value)) device_id.value = tps_devices.value.find((item) => item.enabled)?.id ?? ''
     if (!points.value.some((item) => item.id === point_id.value)) point_id.value = points.value[0]?.id ?? ''
     if (is_kolida_point.value) setup_id.value = String(kolida_target.value?.options?.setup_id || device_id.value)
@@ -132,9 +144,7 @@ async function submit(): Promise<void> {
   result.value = null
   try {
     if (target) {
-      if (mode.value === 'kolida') return
-      await read_kolida_sequence(connection, target.id, String(target.options?.kolida_serial),
-        mode.value)
+      await verify_kolida_device(connection, target.id, String(target.options?.kolida_serial))
       if (mode.value === 'cycle') {
         const current = (await read_station_cycles(connection)).find(item => item.id === cycle_id.value)
         if (!current || JSON.stringify(current) !== JSON.stringify(selected_cycle.value)) {
@@ -159,7 +169,7 @@ async function submit(): Promise<void> {
     } else if (mode.value === 'measure') {
       result.value = await measure_station_point(station_connection.value, device_id.value, {
         point_ids: [point_id.value], setup_id: setup_id.value, face_mode: face_mode.value,
-        use_atr: use_atr.value, allow_single_face: face_mode.value === 'face_i' || face_mode.value === 'face_ii',
+        use_atr: use_atr.value, allow_single_face: face_mode.value !== 'per_point_two_face' || (is_kolida_point.value && allow_partial.value),
       })
       result_title.value = `Single Measure · ${point_id.value}`
     } else {
@@ -192,11 +202,8 @@ onMounted(load)
         <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'learn' }" role="tab" :aria-selected="mode === 'learn'" @click="mode = 'learn'; result = null">Learn</button>
         <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'measure' }" role="tab" :aria-selected="mode === 'measure'" @click="mode = 'measure'; result = null">Single Measure</button>
         <button class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'cycle' }" role="tab" :aria-selected="mode === 'cycle'" @click="mode = 'cycle'; result = null">Cycle start</button>
-        <button v-if="kolida_devices.length" class="btn" :disabled="busy || loading" :class="{ 'btn-primary': mode === 'kolida' }"
-          role="tab" :aria-selected="mode === 'kolida'" @click="mode = 'kolida'; result = null">Kolida KTS-591</button>
       </div>
-      <KolidaPanel v-if="mode === 'kolida' && !loading" :devices="kolida_devices" @busy="busy = $event" />
-      <details v-else class="operation-config-collapse" open>
+      <details class="operation-config-collapse" open>
         <summary>Параметры операции</summary>
       <fieldset class="panel form operation-form" :disabled="busy">
         <p v-if="loading" class="muted">Загрузка конфигурации…</p>
@@ -220,6 +227,9 @@ onMounted(load)
               <select v-model="face_mode"><option value="per_point_two_face">Оба круга</option><option value="face_i">Круг I</option><option value="face_ii">Круг II</option></select>
             </label>
             <label class="check-field"><input v-model="use_atr" type="checkbox" /> Использовать ATR</label>
+            <label v-if="is_kolida_point && mode === 'measure' && face_mode === 'per_point_two_face'" class="check-field">
+              <input v-model="allow_partial" type="checkbox" /> Сохранить результат одного круга при отказе второго
+            </label>
           </div>
           <div v-if="selected_point" class="face-state" aria-live="polite">
             <strong>Состояние наведения · {{ selected_point.name || selected_point.id }}</strong>
@@ -239,6 +249,7 @@ onMounted(load)
             ATR {{ (mode === 'cycle' ? true : use_atr) ? 'вкл.' : 'выкл.' }}
             <span v-if="mode === 'cycle'"> · Пункты {{ selected_cycle?.point_ids?.join(', ') }}</span>
             <br />
+            <span v-if="use_atr || mode === 'cycle'">Центрирование на призме не подтверждается прибором. </span>
             <span v-if="mode === 'learn'">Learn измеряет по текущему направлению трубы.</span>
           </p>
           <p v-if="kolida_issue" class="notice notice-error">{{ kolida_issue }}</p>
@@ -256,6 +267,9 @@ onMounted(load)
         </button>
       </fieldset>
       </details>
+      <p v-if="partial_faces.length" class="notice notice-error" role="alert">
+        Сохранён результат одного круга. {{ partial_faces.join(' · ') }}
+      </p>
       <StationResultPanel v-if="result !== null" :title="result_title" :result="result" />
     </template>
   </section>

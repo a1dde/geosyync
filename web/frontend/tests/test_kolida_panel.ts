@@ -1,6 +1,6 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
-import KolidaPanel from '@/components/kolida_panel.vue'
+import ManualControl from '@/components/tachymeter_manual_control.vue'
 import { execute_kolida_command, reset_kolida_pending, run_station_command } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 
@@ -18,24 +18,30 @@ afterEach(() => {
 it('confirms reset and checks the selected station before sending a single command', async () => {
   station_connected.value = true
   station_connection.value = connection
-  const request = vi.fn().mockResolvedValueOnce(respond([device]))
-    .mockResolvedValueOnce(respond({ leica_sessions: { COM3: { ...result, next_sequence: 4, kolida_pending: 'observation' } } }))
-    .mockResolvedValueOnce(respond({ ok: true, result }))
+  const request = vi.fn(async (url: string, init: RequestInit) => {
+    if (url.endsWith('/config/devices')) return respond([device])
+    if (url.endsWith('/devices/drivers')) return respond([])
+    if (url.endsWith('/status')) return respond({ leica_sessions: { COM3: { ...result, kolida_pending: 'observation' } } })
+    if (url.endsWith('/face')) return respond({ ok: true, result: { face: 'face_i' } })
+    if (init.method === 'POST') return respond({ ok: true, result })
+    throw Error(url)
+  })
   vi.stubGlobal('fetch', request)
-  const panel = mount(KolidaPanel, { props: { devices: [device] } })
-  await panel.get('select').setValue(device.id)
-  const click = async (label: string) => panel.findAll('button').find(button => button.text() === label)!.trigger('click')
-  await click('Сбросить незавершённую команду')
-  await click('Отмена')
-  expect(request).not.toHaveBeenCalled()
-  await click('Сбросить незавершённую команду')
-  await click('Подтвердить команду')
+  vi.stubGlobal('confirm', vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true))
+  const panel = mount(ManualControl, { global: { stubs: { teleport: true } } })
   await flushPromises()
-  expect(request).toHaveBeenCalledTimes(3)
-  expect(request.mock.calls[2][0]).toMatch(/\/api\/v1\/command$/)
-  expect(request.mock.calls[2][1]).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer test-token' },
-    body: JSON.stringify({ action: 'reset_pending', payload: { device_id: 'COM3' } }) })
-  expect(panel.text()).toContain('Незавершённая команда сброшена')
+  const click = async (label: string) => panel.findAll('button').find(button => button.text() === label)!.trigger('click')
+  await click('Ручное управление')
+  await flushPromises()
+  const posts = () => request.mock.calls.filter(([, init]) => init.method === 'POST')
+  await click('Сбросить незавершённую команду')
+  expect(posts()).toHaveLength(0)
+  await click('Сбросить незавершённую команду')
+  await flushPromises()
+  expect(posts()).toHaveLength(1)
+  expect(posts()[0][0]).toMatch(/\/api\/v1\/tps\/COM3\/reset-pending$/)
+  expect(posts()[0][1].headers).toMatchObject({ Authorization: 'Bearer test-token' })
+  expect(panel.text()).toContain('Команда сброшена')
   panel.unmount()
 })
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  verify_kolida_device,
   clear_station_connection,
   discover_local_stations,
   discover_station,
@@ -15,6 +16,9 @@ import {
   run_station_command,
   patch_station_config,
   create_station_device_config,
+  create_station_config_entry,
+  delete_station_config_entry,
+  read_station_config_references,
   read_station_cycles,
   read_station_devices,
   read_station_discovered_devices,
@@ -23,6 +27,10 @@ import {
   read_station_status,
   read_station_sensor_drivers,
   read_station_device_drivers,
+  aim_station_telescope,
+  activate_station_telescope,
+  park_station_telescope,
+  choose_default_tps_device,
   run_station_cycle,
   save_station_connection,
   station_request,
@@ -117,6 +125,104 @@ describe('station API client', () => {
     await expect(read_station_device_drivers(SAME_ORIGIN_CONNECTION)).resolves.toEqual(drivers)
     expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/devices/drivers`)
     expect(fetch_mock.mock.calls[0]![1].headers.Authorization).toBe('Bearer station-token')
+  })
+
+  it('preserves explicit driver capabilities from Field_Node without inferring support', async () => {
+    const drivers = [{ key: 'geocom', name: 'GeoCOM', device_kind: 'tps', sensor_type: 'totalstation',
+      description: 'Leica GeoCOM', observations: [], link_modes: ['rs232'],
+      capabilities: { supports_activation: true, supports_auto_activation: true, supports_parking: true, supports_aiming: true },
+      supports_activation: true, supports_auto_activation: true, supports_parking: true, supports_aiming: true },
+      { key: 'future-driver', name: 'Future', device_kind: 'tps', sensor_type: 'totalstation',
+        description: '', observations: [], link_modes: [], capabilities: {} }]
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respond(drivers)))
+    const result = await read_station_device_drivers(SAME_ORIGIN_CONNECTION)
+    expect(result[0]?.capabilities?.supports_aiming).toBe(true)
+    expect(result[0]?.supports_auto_activation).toBe(true)
+    expect(result[1]?.capabilities).toEqual({})
+    expect(result[1]?.supports_aiming).toBeUndefined()
+  })
+
+  it('routes park and aim operations through the Android bridge to the exact Field_Node TPS endpoints', async () => {
+    const request = vi.fn((request_id: string, _base_url: string, _token: string,
+      method: string, path: string, body: string) => {
+      const response = path.endsWith('/park')
+        ? { ok: true, result: { ok: true, parked_downward: true } }
+        : { ok: true, result: { ok: true, verified: true } }
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify(response))
+      expect(method).toBe('POST')
+      if (path.endsWith('/aim')) {
+        expect(JSON.parse(body)).toEqual({ horizontal_delta_deg: -0.5, vertical_delta_deg: 0 })
+      } else {
+        expect(body).toBe('')
+      }
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await park_station_telescope(SAME_ORIGIN_CONNECTION, 'kolida-01')
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'kolida-01', -0.5, 0)
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls.map((call) => call[3])).toEqual(['POST', 'POST'])
+    expect(request.mock.calls.map((call) => call[4])).toEqual([
+      '/tps/kolida-01/park', '/tps/kolida-01/aim',
+    ])
+    expect(request.mock.calls.every((call) => call[1] === `${SAME_ORIGIN_CONNECTION.base_url}/api/v1`)).toBe(true)
+  })
+
+  it('chooses a unique Kolida device instead of the first enabled COM device', () => {
+    const devices = [
+      { id: 'leica-auto-COM3', kind: 'leica', name: 'Auto COM3', enabled: true, driver: 'geocom' },
+      { id: 'kolida-01', kind: 'tps', name: 'Kolida KTS-591', enabled: true, driver: 'kolida_kts591' },
+    ]
+    expect(choose_default_tps_device(devices)).toBe('kolida-01')
+    expect(choose_default_tps_device(devices, 'leica-auto-COM3')).toBe('leica-auto-COM3')
+    expect(choose_default_tps_device([
+      devices[0]!, { ...devices[1]!, id: 'kolida-02' },
+    ])).toBe('')
+  })
+
+  it('sends exactly one bounded relative positioning request per aim call', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true, verified: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.25, 0)
+    expect(fetch_mock).toHaveBeenCalledTimes(1)
+    expect(fetch_mock.mock.calls[0]?.[0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/aim`)
+    expect(JSON.parse(String(fetch_mock.mock.calls[0]?.[1]?.body))).toEqual({ horizontal_delta_deg: 0.25, vertical_delta_deg: 0 })
+  })
+
+  it('keeps auto_activate as an explicit boolean and excludes unrelated device secrets', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond([{
+      id: 'leica-01', kind: 'tps', name: 'Leica', enabled: true, driver: 'geocom',
+      options: { auto_activate: false, protocol_profile: 'auto', api_token: 'must-not-reach-ui' },
+    }]))
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(read_station_devices(SAME_ORIGIN_CONNECTION)).resolves.toEqual([{
+      id: 'leica-01', kind: 'tps', name: 'Leica', enabled: true, driver: 'geocom',
+      options: { auto_activate: false, protocol_profile: 'auto' },
+    }])
+  })
+
+  it('allows only the existing activation, parking and one-step aiming POST routes', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({ ok: true, result: { ok: true, verified: true, parked_downward: true } }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await activate_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01')
+    await park_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01')
+    await aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.1, 0)
+    expect(fetch_mock).toHaveBeenCalledTimes(3)
+    expect(fetch_mock.mock.calls.map(call => call[0])).toEqual([
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/activate`,
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/park`,
+      `${SAME_ORIGIN_CONNECTION.base_url}/api/v1/tps/leica-01/aim`,
+    ])
+    expect(fetch_mock.mock.calls.every(call => call[1]?.method === 'POST')).toBe(true)
+  })
+
+  it('rejects a sub-minimum movement step before sending an HTTP request', async () => {
+    const fetch_mock = vi.fn()
+    vi.stubGlobal('fetch', fetch_mock)
+    await expect(aim_station_telescope(SAME_ORIGIN_CONNECTION, 'leica-01', 0.0001, 0))
+      .rejects.toThrow('Недопустимый шаг управления тахеометром.')
+    expect(fetch_mock).not.toHaveBeenCalled()
   })
 
   it('sends Bearer credentials when resolving station identity', async () => {
@@ -439,6 +545,64 @@ describe('station API client', () => {
     expect(JSON.parse(fetch_mock.mock.calls[0]![1].body)).toEqual(device)
   })
 
+  it('creates a configuration entry through the restricted command contract on Android bridge', async () => {
+    const entry = { id: 'cycle-android', name: 'Android cycle', cycle_type: 'leica', enabled: true }
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      expect(method).toBe('POST')
+      expect(path).toBe('/command')
+      expect(JSON.parse(body)).toEqual({ action: 'add_config_entry', payload: { section: 'cycles', entry } })
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: { created: true } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await create_station_config_entry(CONNECTION, 'cycles', entry)
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads device dependency previews through the restricted Android command contract', async () => {
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      expect(method).toBe('POST')
+      expect(path).toBe('/command')
+      expect(JSON.parse(body)).toEqual({ action: 'get_config_references', payload: { section: 'devices', item_id: 'tps-01' } })
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: {
+        section: 'devices', id: 'tps-01', references: [{ type: 'setup', id: 'tps-01', name: 'TPS setup' }], cycles_to_remove: [],
+      } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+    const result = await read_station_config_references(CONNECTION, 'devices', 'tps-01')
+    expect(result.references[0]?.name).toBe('TPS setup')
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('loads device dependency previews through the HTTP references endpoint', async () => {
+    const fetch_mock = vi.fn().mockResolvedValue(respond({
+      section: 'devices', id: 'tps-01', references: [], cycles_to_remove: [],
+    }))
+    vi.stubGlobal('fetch', fetch_mock)
+    await read_station_config_references(SAME_ORIGIN_CONNECTION, 'devices', 'tps-01')
+    expect(fetch_mock.mock.calls[0]![0]).toBe(`${SAME_ORIGIN_CONNECTION.base_url}/api/v1/config/devices/tps-01/references`)
+    expect(fetch_mock.mock.calls[0]![1]).toMatchObject({ method: 'GET' })
+  })
+
+  it('allows device reference reads and device deletion through the Android bridge', async () => {
+    const request = vi.fn((request_id: string, _base: string, _token: string, method: string, path: string, body: string) => {
+      if (method === 'GET') {
+        expect(path).toBe('/config/devices/sensor-01/references')
+        expect(body).toBe('')
+      } else {
+        expect(method).toBe('POST')
+        expect(path).toBe('/command')
+        expect(JSON.parse(body)).toEqual({ action: 'delete_config_entry', payload: { section: 'devices', item_id: 'sensor-01' } })
+      }
+      window.__geosyncStationResponse?.(request_id, 200, JSON.stringify({ ok: true, result: { references: [] } }))
+    })
+    window.GeosyncStationBridge = { request, discover: vi.fn(), download: vi.fn() }
+
+    await station_request(CONNECTION, '/api/v1/config/devices/sensor-01/references')
+    await delete_station_config_entry(CONNECTION, 'devices', 'sensor-01')
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('creates a device through the restricted command contract on Android bridge', async () => {
     const request = vi.fn((request_id: string, _base: string, _token: string, _method: string, path: string, body: string) => {
       expect(path).toBe('/command')
@@ -555,5 +719,25 @@ describe('station API client', () => {
 
     await expect(discover_local_stations()).resolves.toEqual(stations)
     expect(discover).toHaveBeenCalledWith(expect.stringMatching(/^station-\d+$/))
+  })
+})
+
+describe('KTS-591 recovery', () => {
+  it.each([
+    [false, false, false],
+    [true, true, false],
+    [true, false, true],
+  ])('checkpoint %s, stop required %s, allow verification %s', async (checkpoint, stop, allowed) => {
+    const device = { id: 'k', name: 'K', kind: 'tps', driver: 'kolida_kts591', enabled: true,
+      options: { kolida_serial: '123' } }
+    const session = { device_id: 'k', driver: device.driver, face_modes: ['face_i'],
+      kolida_pending: 'observation', recovery_available: checkpoint, motion_stop_required: stop }
+    const fetch = vi.fn().mockResolvedValueOnce(respond([device]))
+      .mockResolvedValueOnce(respond({ leica_sessions: { k: session } }))
+    vi.stubGlobal('fetch', fetch)
+    const check = verify_kolida_device(CONNECTION, 'k', '123')
+    if (allowed) await expect(check).resolves.toBeUndefined()
+    else await expect(check).rejects.toThrow('Предыдущая операция')
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 })

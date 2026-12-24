@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import {
   clear_station_connection,
@@ -17,6 +17,12 @@ import {
   patch_station_cycle,
   read_station_cycles,
   read_station_devices,
+  read_station_device_drivers,
+  aim_station_telescope,
+  activate_station_telescope,
+  park_station_telescope,
+  is_kolida_device,
+  choose_default_tps_device,
   read_station_discovered_devices,
   read_station_points,
   read_station_recent_data,
@@ -32,6 +38,7 @@ import {
   type StationCycle,
   type StationCycleRunResult,
   type StationDevice,
+  type StationDeviceDriver,
   type StationDeviceDiscovery,
   type StationDiscovery,
   type StationPoint,
@@ -55,6 +62,13 @@ const status = ref<Record<string, unknown> | null>(null)
 const system = ref<Record<string, unknown> | null>(null)
 const cycles = ref<StationCycle[]>([])
 const devices = ref<StationDevice[]>([])
+const device_drivers = ref<StationDeviceDriver[]>([])
+const tps_control_step = ref('1')
+const tps_control_message = ref('')
+const tps_control_error = ref('')
+const tps_control_running = ref(false)
+const tps_control_last_angles = ref<number[] | null>(null)
+const tps_remote_open = ref(false)
 const device_discovery = ref<StationDeviceDiscovery | null>(null)
 const points = ref<StationPoint[]>([])
 const setups = ref<StationSetup[]>([])
@@ -367,15 +381,49 @@ const system_filesystem = computed(() => {
 
 const instrument_devices = computed(() =>
   devices.value.filter((device) =>
-    ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
+    ['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
   ),
 )
+const selected_instrument_device = computed(() =>
+  instrument_devices.value.find((device) => device.id === selected_device_id.value) ?? null,
+)
+const selected_instrument_driver = computed(() =>
+  device_drivers.value.find((driver) => driver.key === selected_instrument_device.value?.driver) ?? null,
+)
+const selected_tps_capabilities = computed(() => {
+  const device = selected_instrument_device.value
+  const driver = selected_instrument_driver.value
+  const capabilities = driver?.capabilities
+  // KTS-591 advertises relative positioning and nadir parking in Field_Node.
+  // Keep the UI usable with older Field_Node builds that omit capability metadata.
+  const kolida = device ? is_kolida_device(device) : false
+  // Older Field_Node versions may return an empty capabilities object while
+  // still providing the top-level flags. Treat each source independently.
+  return {
+    activation: capabilities?.supports_activation === true || driver?.supports_activation === true,
+    aiming: capabilities?.supports_aiming === true || driver?.supports_aiming === true || kolida,
+    parking: capabilities?.supports_parking === true || driver?.supports_parking === true || kolida,
+    autoActivation: capabilities?.supports_auto_activation === true || driver?.supports_auto_activation === true,
+  }
+})
+const tps_selection_required = computed(() => !selected_instrument_device.value
+  && instrument_devices.value.filter((device) => device.enabled).length > 1)
+const tps_step_is_valid = computed(() => {
+  const step = Number(tps_control_step.value)
+  return Number.isFinite(step) && step >= 0.001 && step <= 5
+})
+
+watch(selected_device_id, () => {
+  tps_control_last_angles.value = null
+  tps_control_message.value = ''
+  tps_control_error.value = ''
+})
 
 const detected_devices = computed(() => device_discovery.value?.detected ?? [])
 
 const sensor_devices = computed(() =>
   devices.value.filter((device) =>
-    !['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()),
+    !['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
   ),
 )
 
@@ -596,6 +644,7 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
       station_system,
       station_cycles,
       station_devices,
+      station_drivers,
       station_device_discovery,
       station_points,
       station_setups,
@@ -605,6 +654,7 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
       read_station_system(connection.value),
       read_station_cycles(connection.value),
       read_station_devices(connection.value),
+      read_station_device_drivers(connection.value),
       read_station_discovered_devices(connection.value),
       read_station_points(connection.value),
       read_station_setups(connection.value),
@@ -616,14 +666,11 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     cycles.value = station_cycles
     ensure_cycle_schedule_drafts(station_cycles, refresh_schedule_drafts)
     devices.value = station_devices
+    device_drivers.value = station_drivers
     device_discovery.value = station_device_discovery
     points.value = station_points
     setups.value = station_setups
-    if (!selected_device_id.value || !station_devices.some((device) => device.id === selected_device_id.value)) {
-      selected_device_id.value = station_devices.find((device) =>
-        ['tps', 'total_station', 'leica'].includes(device.kind.toLowerCase()) && device.enabled,
-      )?.id ?? ''
-    }
+    selected_device_id.value = choose_default_tps_device(station_devices, selected_device_id.value)
     if (!selected_point_id.value || !station_points.some((point) => point.id === selected_point_id.value)) {
       selected_point_id.value = station_points[0]?.id ?? ''
     }
@@ -647,6 +694,10 @@ async function refresh_station(refresh_schedule_drafts = false): Promise<boolean
     system.value = null
     cycles.value = []
     devices.value = []
+    device_drivers.value = []
+    tps_control_last_angles.value = null
+    tps_control_message.value = ''
+    tps_control_error.value = ''
     device_discovery.value = null
     points.value = []
     setups.value = []
@@ -668,6 +719,10 @@ function disconnect_station(): void {
   system.value = null
   cycles.value = []
   devices.value = []
+  device_drivers.value = []
+  tps_control_last_angles.value = null
+  tps_control_message.value = ''
+  tps_control_error.value = ''
   device_discovery.value = null
   points.value = []
   setups.value = []
@@ -681,6 +736,87 @@ function disconnect_station(): void {
   is_connected.value = false
   connection_error.value = ''
   action_message.value = 'Сеанс станции завершён.'
+}
+
+async function set_tps_auto_activation(enabled: boolean): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || !selected_tps_capabilities.value.autoActivation || command_busy.value || !is_connected.value) return
+  command_busy.value = true
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  try {
+    await patch_station_config(connection.value, 'devices', { options: { auto_activate: enabled } }, device.id)
+    devices.value = devices.value.map((item) => item.id === device.id
+      ? { ...item, options: { ...(item.options ?? {}), auto_activate: enabled } } : item)
+    tps_control_message.value = enabled
+      ? 'Автоматическая активация GeoCOM включена.'
+      : 'Автоматическая активация GeoCOM отключена.'
+  } catch (error) {
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось изменить настройку автоматической активации.'
+  } finally {
+    command_busy.value = false
+  }
+}
+
+async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'activate' | 'park'): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!is_connected.value || !device || !device.enabled || command_busy.value || manual_busy.value
+    || config_busy.value || running_cycle_id.value) return
+  const requires_aiming = ['left', 'right', 'up', 'down'].includes(operation)
+  if (operation === 'activate' && !selected_tps_capabilities.value.activation) {
+    tps_control_error.value = 'Выбранный драйвер не объявляет поддержку активации.'
+    return
+  }
+  if (operation === 'park' && !selected_tps_capabilities.value.parking) {
+    tps_control_error.value = 'Выбранный драйвер не объявляет поддержку парковки.'
+    return
+  }
+  if (requires_aiming && !selected_tps_capabilities.value.aiming) {
+    tps_control_error.value = 'Выбранный драйвер не объявляет поддержку пошагового наведения.'
+    return
+  }
+  const step = Number(tps_control_step.value)
+  if (requires_aiming && (!Number.isFinite(step) || step < 0.001 || step > 5)) {
+    tps_control_error.value = 'Шаг должен быть в диапазоне от 0,001° до 5°.'
+    return
+  }
+  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  command_busy.value = true
+  tps_control_running.value = true
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  try {
+    const response = operation === 'activate'
+      ? await activate_station_telescope(connection.value, device.id)
+      : operation === 'park'
+        ? await park_station_telescope(connection.value, device.id)
+        : await aim_station_telescope(connection.value, device.id,
+          operation === 'left' ? -step : operation === 'right' ? step : 0,
+          operation === 'up' ? -step : operation === 'down' ? step : 0)
+    const payload = response as { ok?: boolean; result?: { ok?: boolean; verified?: boolean; after_rad?: number[]; parked_downward?: boolean; robotics_activated?: boolean } } | null
+    if (!payload || payload.ok !== true || payload.result?.ok !== true) {
+      throw new Error('Field_Node не подтвердил успешное выполнение команды.')
+    }
+    if (operation === 'park' && payload.result.parked_downward !== true) {
+      throw new Error('Field_Node не подтвердил парковку тахеометра.')
+    }
+    if (requires_aiming && payload.result.verified !== true) {
+      throw new Error('Прибор не подтвердил достижение целевого угла. Следующий шаг заблокирован до проверки.')
+    }
+    if (Array.isArray(payload.result.after_rad)) tps_control_last_angles.value = payload.result.after_rad
+    tps_control_message.value = operation === 'park'
+      ? 'Парковка подтверждена Field_Node.'
+      : operation === 'activate'
+        ? payload.result.robotics_activated === false
+          ? 'Команда принята: дополнительная активация для этого профиля не требуется.'
+          : 'Активация подтверждена Field_Node.'
+        : `Выполнен и проверен один шаг ${step}°. Для следующего шага нажмите кнопку ещё раз.`
+  } catch (error) {
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось управлять тахеометром.'
+  } finally {
+    tps_control_running.value = false
+    command_busy.value = false
+  }
 }
 
 async function start_cycle(cycle: StationCycle): Promise<void> {
@@ -1257,12 +1393,83 @@ onMounted(() => {
         </ul>
       </section>
 
+      <section class="panel tps-launch-panel" v-if="instrument_devices.length">
+        <h2>Управление тахеометром</h2>
+        <label>
+          Выбранный тахеометр
+          <select v-model="selected_device_id" :disabled="command_busy || manual_busy || !!running_cycle_id">
+            <option value="">Выберите тахеометр</option>
+            <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
+              {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
+            </option>
+          </select>
+        </label>
+        <p v-if="tps_selection_required" class="muted" role="status">
+          Найдено несколько тахеометров. Выберите нужный прибор вручную — приложение не будет отправлять команды на первый COM-порт автоматически.
+        </p>
+        <div class="button-row">
+          <button class="btn btn-primary" type="button" :disabled="!selected_instrument_device?.enabled" @click="tps_remote_open = true">Ручное управление</button>
+          <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
+            :disabled="!selected_instrument_device?.enabled || command_busy || manual_busy || !!running_cycle_id"
+            @click="run_tps_control('park')">Парковка</button>
+        </div>
+        <label v-if="selected_tps_capabilities.autoActivation" class="check-field">
+          <input type="checkbox" :checked="selected_instrument_device?.options?.auto_activate === true"
+            :disabled="command_busy || !selected_instrument_device?.enabled"
+            @change="set_tps_auto_activation(($event.target as HTMLInputElement).checked)" />
+          Автоматическая активация GeoCOM
+        </label>
+        <p v-else-if="selected_instrument_device?.driver === 'kolida_kts591'" class="muted">Для Kolida KTS-591 автоматическая активация GeoCOM не требуется.</p>
+      </section>
+      <Teleport to="body">
+      <div v-if="tps_remote_open" class="tps-modal-backdrop" role="presentation" @click.self="tps_remote_open = false" @keydown.esc="tps_remote_open = false">
+      <section class="panel tps-control-panel tps-control-modal" role="dialog" aria-modal="true" aria-label="Ручное управление тахеометром">
+        <div class="tps-modal-heading"><h2>Пульт управления тахеометром</h2><button class="btn" type="button" aria-label="Закрыть пульт" @click="tps_remote_open = false">✕</button></div>
+        <dl class="station-context">
+          <dt>Драйвер</dt><dd>{{ selected_instrument_driver?.name ?? selected_instrument_device?.driver ?? 'Неизвестен' }}</dd>
+          <dt>Связь со станцией</dt><dd>Установлена</dd>
+          <dt>Состояние прибора</dt><dd>Не предоставляется текущим API</dd>
+        </dl>
+        <label>
+          Шаг одного нажатия, градусы
+          <input v-model="tps_control_step" type="number" min="0.001" max="5" step="0.001"
+            inputmode="decimal" :disabled="command_busy" aria-label="Угол одного шага наведения в градусах" />
+          <small>0,001–5°. Одно нажатие отправляет одну позиционную команду. Удержание не повторяет её.</small>
+        </label>
+        <div class="tps-remote-pad" aria-label="Пошаговое управление наведением">
+          <span></span>
+          <button class="btn" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.aiming || !tps_step_is_valid || command_busy || manual_busy || !!running_cycle_id" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button>
+          <span></span>
+          <button class="btn" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.aiming || !tps_step_is_valid || command_busy || manual_busy || !!running_cycle_id" aria-label="Поворот влево" @click="run_tps_control('left')">◀</button>
+          <span class="tps-remote-center">ШАГ</span>
+          <button class="btn" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.aiming || !tps_step_is_valid || command_busy || manual_busy || !!running_cycle_id" aria-label="Поворот вправо" @click="run_tps_control('right')">▶</button>
+          <span></span>
+          <button class="btn" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.aiming || !tps_step_is_valid || command_busy || manual_busy || !!running_cycle_id" aria-label="Наклон вниз" @click="run_tps_control('down')">▼</button>
+          <span></span>
+        </div>
+        <div class="button-row">
+          <button class="btn" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.activation || command_busy || manual_busy || !!running_cycle_id" @click="run_tps_control('activate')">Активировать прибор</button>
+          <button class="btn btn-danger" type="button" :disabled="!selected_instrument_device?.enabled || !selected_tps_capabilities.parking || command_busy || manual_busy || !!running_cycle_id" @click="run_tps_control('park')">Парковка</button>
+        </div>
+        <p v-if="tps_control_running" class="muted" role="status">Ожидание подтверждения от тахеометра…</p>
+        <p v-if="tps_control_message" class="notice" role="status">{{ tps_control_message }}</p>
+        <p v-if="tps_control_error" class="notice notice-error" role="alert">{{ tps_control_error }}</p>
+        <dl v-if="tps_control_last_angles" class="station-context">
+          <dt>Последний подтверждённый Hz</dt><dd>{{ tps_control_last_angles[0].toFixed(6) }} рад</dd>
+          <dt>Последний подтверждённый V</dt><dd>{{ tps_control_last_angles[1].toFixed(6) }} рад</dd>
+        </dl>
+        <p v-if="!selected_instrument_driver && !selected_tps_capabilities.aiming" class="muted">Field_Node не сообщил возможности драйвера. Команды разрешаются только для явно поддерживаемых моделей.</p>
+      </section>
+      </div>
+      </Teleport>
+
       <section class="panel manual-operations" v-if="instrument_devices.length">
         <h2>Ручные операции с тахеометром</h2>
         <div class="manual-fields">
           <label>
             Тахеометр
             <select v-model="selected_device_id">
+              <option value="">Выберите тахеометр</option>
               <option v-for="device in instrument_devices" :key="device.id" :value="device.id" :disabled="!device.enabled">
                 {{ device.name }} · {{ device.id }}{{ device.enabled ? '' : ' (отключён)' }}
               </option>
@@ -1637,4 +1844,18 @@ pre { max-height: 360px; overflow: auto; padding: 10px; background: var(--surfac
   .cycle-list li > button { grid-column: 1; grid-row: auto; }
   .cycle-list .btn { width: 100%; }
 }
+.tps-launch-panel { display:grid; gap:12px; }
+.tps-launch-panel label { display:grid; gap:6px; }
+.tps-modal-backdrop { position:fixed; inset:0; z-index:2000; display:grid; place-items:center; padding:20px; background:rgba(10,18,28,.58); }
+.tps-control-modal { width:min(560px, 100%); max-height:min(90vh, 820px); overflow:auto; background:var(--surface, #fff); box-shadow:0 20px 70px rgba(0,0,0,.32); border-radius:16px; padding:22px; }
+.tps-modal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.tps-modal-heading h2 { margin:0; }
+.tps-control-panel { display: grid; gap: 12px; min-width: 0; }
+.tps-control-panel label { display: grid; gap: 6px; }
+.tps-control-panel input, .tps-control-panel select { width: 100%; min-width: 0; }
+.tps-control-panel small { color: var(--text-secondary); }
+.tps-remote-pad { display: grid; grid-template-columns: repeat(3, minmax(48px, 1fr)); gap: 8px; width: min(100%, 260px); margin: 0 auto; align-items: center; }
+.tps-remote-pad .btn { min-height: 52px; font-size: 20px; touch-action: manipulation; }
+.tps-remote-center { text-align: center; font-size: 10px; font-weight: 700; color: var(--text-secondary); letter-spacing: .08em; }
+.tps-control-panel .btn-danger { background: var(--danger, #a83232); color: white; }
 </style>

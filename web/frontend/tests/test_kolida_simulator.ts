@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
+import ManualControl from '@/components/tachymeter_manual_control.vue'
 import Operations from '@/views/station_operations_view.vue'
 import { station_connection, station_connected } from '@/api/station_session'
 
@@ -43,22 +44,27 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     await vi.waitFor(() => expect(panel.get('button').element.disabled).toBe(false), { timeout: 10000 })
     expect(panel.find('.notice-error').exists(), panel.text().slice(-400)).toBe(false)
   }
+  vi.stubGlobal('confirm', () => true)
+  const remote = mount(ManualControl, { global: { stubs: { teleport: true } } })
   const manual = async (label: string) => {
-    await click(label)
-    await click('Подтвердить команду')
-    await done()
+    const button = remote.findAll('button').find(item => item.text() === label)
+    expect(button?.element.disabled, remote.text().slice(-400)).toBe(false)
+    await button!.trigger('click')
+    await vi.waitFor(() => expect(remote.text()).not.toContain('Ожидание подтверждения'), { timeout: 10000 })
+    expect(remote.find('.notice-error').exists(), remote.text().slice(-400)).toBe(false)
   }
   const face = async (target: string) => {
-    const response = await send(location.origin + '/api/v1/tps/kolida-01/face', {
-      method: 'POST', headers: { Authorization: 'Bearer sim-only', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ face: target }),
-    })
-    expect((await response.json()).result.face).toBe(target)
+    await manual('Обновить Face')
+    await vi.waitFor(() => expect(remote.text()).not.toContain('Определение…'))
+    const label = target === 'face_i' ? 'Face I' : 'Face II'
+    if (remote.get('.face-value').text() !== label) await manual('Переключить на ' + label)
+    expect(remote.get('.face-value').text()).toBe(label)
   }
   try {
     await done()
-    await click('Kolida KTS-591')
-    await panel.get('select').setValue('kolida-01')
+    await manual('Ручное управление')
+    await vi.waitFor(() => expect(remote.find('input[type=number]').exists(), remote.text()).toBe(true))
+    await remote.get('input[type=number]').setValue('0.05')
     const blocked = await send(location.origin + '/api/v1/tps/kolida-01/aim', {
       method: 'POST', headers: { Authorization: 'Bearer sim-only', 'Content-Type': 'application/json' },
       body: JSON.stringify({ horizontal_delta_deg: 0.1, vertical_delta_deg: 0 }),
@@ -70,15 +76,13 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     expect(last?.body.result.reset).toBe(true)
     expect(commands.filter(cmd => cmd.startsWith('6002,'))).toHaveLength(1)
     expect(commands.some(cmd => cmd.startsWith('9027:'))).toBe(false)
-    for (const label of ['Влево', 'Вправо', 'Вверх', 'Вниз', 'Наведение ATR', 'Измерить расстояние', 'Запрос остановки']) await manual(label)
+    for (const label of ['◀', '▶', '▲', '▼', 'Наведение ATR', 'Измерить расстояние', 'Запрос остановки']) await manual(label)
     await face('face_ii')
     await face('face_i')
     await click('Learn')
     for (const point of ['P1', 'P2']) {
       if (point === 'P2') {
-        await click('Kolida KTS-591')
-        await panel.get('select').setValue('kolida-01')
-        await manual('Вправо')
+        await manual('▶')
         await click('Learn')
       }
       await panel.findAll('select')[1].setValue(point)
@@ -99,18 +103,17 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     expect(last?.body.result.ok_count).toBe(2)
     expect(last?.body.result.measurements.map((item: { faces_measured: number }) => item.faces_measured)).toEqual([2, 2])
     if (auto_park) expect(last?.v).toBeCloseTo(Math.PI, 9)
-    await click('Kolida KTS-591')
-    await panel.get('select').setValue('kolida-01')
-    if (auto_park) await manual('Вверх')
+    if (auto_park) await manual('▲')
     await face('face_ii')
-    await manual('Парковка вниз')
+    await manual('Парковка')
     expect(commands.at(-1)).toBe('2026:')
     expect(last?.v).toBeCloseTo(Math.PI, 9)
     expect(last?.body.result.parked_downward).toBe(true)
-    await manual('Вверх')
+    await manual('▲')
     expect(last?.v).toBeCloseTo(Math.PI - Math.PI / 3600, 8)
     expect(commands.filter(cmd => cmd.startsWith('2108:'))).toHaveLength(11)
   } finally {
+    remote.unmount()
     panel.unmount()
     child.stdin.end()
     station_connected.value = false
