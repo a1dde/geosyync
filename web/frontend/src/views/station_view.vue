@@ -400,7 +400,7 @@ const selected_tps_capabilities = computed(() => {
   const device = selected_instrument_device.value
   const driver = selected_instrument_driver.value
   const capabilities = driver?.capabilities
-  // KTS-591 advertises relative positioning and nadir parking in Field_Node.
+  // KTS-591 advertises direct relative positioning and zero-angle parking in Field_Node.
   // Keep the UI usable with older Field_Node builds that omit capability metadata.
   const kolida = device ? is_kolida_device(device) : false
   // Older Field_Node versions may return an empty capabilities object while
@@ -882,7 +882,7 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'ac
     tps_control_error.value = 'Шаг должен быть в диапазоне от 0,001° до 5°.'
     return
   }
-  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  if (operation === 'park' && !window.confirm('Повернуть тахеометр в нулевые угловые координаты Hz=0°, V=0°?')) return
   command_busy.value = true
   tps_control_running.value = true
   tps_control_error.value = ''
@@ -907,7 +907,7 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'ac
     }
     if (Array.isArray(payload.result.after_rad)) tps_control_last_angles.value = payload.result.after_rad
     tps_control_message.value = operation === 'park'
-      ? 'Парковка подтверждена Field_Node.'
+      ? 'Поворот в нулевые координаты подтверждён Field_Node.'
       : operation === 'activate'
         ? payload.result.robotics_activated === false
           ? 'Команда принята: дополнительная активация для этого профиля не требуется.'

@@ -8,7 +8,7 @@ import CompactSelect from '@/components/compact_select.vue'
 import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
   is_kolida_device, choose_default_tps_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
-  aim_station_telescope, park_station_telescope, read_station_telescope_face, set_station_telescope_face,
+  aim_station_telescope, position_station_telescope, park_station_telescope, read_station_telescope_face, set_station_telescope_face,
   read_station_status, reset_station_telescope_pending,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
@@ -52,6 +52,14 @@ const create_point_ids = ref<string[]>([])
 const create_sensor_ids = ref<string[]>([])
 const create_interval = ref('600')
 const create_enabled = ref(false)
+const create_face_mode = ref<'face_i' | 'face_ii' | 'per_point_two_face'>('per_point_two_face')
+const create_point_learn_only = ref(true)
+const create_point_northing = ref('')
+const create_point_easting = ref('')
+const create_point_height = ref('')
+const create_point_target_height = ref('0')
+const create_point_reflector_height = ref('0')
+const create_point_lens_shift = ref('0')
 const create_northing = ref('0')
 const create_easting = ref('0')
 const create_height = ref('0')
@@ -83,6 +91,8 @@ const create_drivers_loading = ref(false)
 const driver_catalog_error = ref('')
 const tps_remote_open = ref(false)
 const tps_step = ref('1')
+const tps_target_hz = ref('0')
+const tps_target_v = ref('0')
 const tps_busy = ref(false)
 const tps_message = ref('')
 const tps_error = ref('')
@@ -251,6 +261,11 @@ const tps_step_is_valid = computed(() => {
   const step = Number(tps_step.value)
   return Number.isFinite(step) && step >= 0.001 && step <= 5
 })
+const tps_target_is_valid = computed(() => {
+  const hz = Number(tps_target_hz.value), v = Number(tps_target_v.value)
+  const max_v = selected_tps_is_kolida.value ? 360 : 180
+  return Number.isFinite(hz) && Number.isFinite(v) && hz >= 0 && hz < 360 && v >= 0 && v < max_v
+})
 
 async function set_tps_auto_activation(enabled: boolean): Promise<void> {
   if (!selected.value || !selected_tps_capabilities.value.autoActivation || saving.value) return
@@ -264,6 +279,31 @@ async function set_tps_auto_activation(enabled: boolean): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Не удалось изменить автоматическую активацию GeoCOM.'
   } finally { saving.value = false }
+}
+
+async function run_absolute_tps_position(): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value || !tps_target_is_valid.value) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  try {
+    const response = await position_station_telescope(station_connection.value, device.id,
+      Number(tps_target_hz.value), Number(tps_target_v.value))
+    if (response?.ok !== true || response.result?.verified !== true) {
+      throw new Error('Field_Node не подтвердил достижение заданных углов.')
+    }
+    const angles = response.result.after_rad
+    if (Array.isArray(angles) && angles.length >= 2 && angles.every(value => typeof value === 'number')) {
+      tps_last_angles.value = [Number(angles[0]), Number(angles[1])]
+    }
+    tps_message.value = `Поворот на Hz ${Number(tps_target_hz.value)}° / V ${Number(tps_target_v.value)}° подтверждён.`
+  } catch (cause) {
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось повернуть тахеометр на заданные углы.'
+  } finally {
+    tps_busy.value = false
+    await refresh_tps_pending_state()
+  }
 }
 
 async function refresh_tps_face(): Promise<void> {
@@ -373,7 +413,7 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'pa
     tps_error.value = 'Шаг должен быть в диапазоне от 0,001° до 5°.'
     return
   }
-  if (operation === 'park' && !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?')) return
+  if (operation === 'park' && !window.confirm('Повернуть тахеометр в парковочное положение Hz=0°, V=180° (вниз)?')) return
   tps_busy.value = true
   tps_error.value = ''
   tps_message.value = ''
@@ -388,7 +428,7 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'pa
     if (operation === 'park' && payload.result.parked_downward !== true) throw new Error('Field_Node не подтвердил парковку.')
     if (aiming && payload.result.verified !== true) throw new Error('Прибор не подтвердил достижение целевого угла.')
     if (Array.isArray(payload.result.after_rad)) tps_last_angles.value = payload.result.after_rad
-    tps_message.value = operation === 'park' ? 'Парковка подтверждена Field_Node.' : `Позиционирование на шаг ${step}° выполнено и проверено.`
+    tps_message.value = operation === 'park' ? 'Парковка вниз (Hz=0°, V=180°) подтверждена Field_Node.' : `Позиционирование на шаг ${step}° выполнено и проверено.`
   } catch (cause) {
     tps_error.value = cause instanceof Error ? cause.message : 'Команда тахеометру не выполнена.'
   } finally {
@@ -493,6 +533,14 @@ async function open_create_entry(): Promise<void> {
   create_point_ids.value = []
   create_sensor_ids.value = []
   create_enabled.value = false
+  create_face_mode.value = 'per_point_two_face'
+  create_point_learn_only.value = true
+  create_point_northing.value = ''
+  create_point_easting.value = ''
+  create_point_height.value = ''
+  create_point_target_height.value = '0'
+  create_point_reflector_height.value = '0'
+  create_point_lens_shift.value = '0'
   create_auto_activate.value = false
   create_interval.value = '600'
   if (props.section === 'cycles') {
@@ -549,7 +597,9 @@ async function create_entry(): Promise<void> {
         || !create_serial_port.value.trim() || !/^[0-9]+$/.test(kolida_serial.value))) {
         throw new Error('Для KTS-591 укажите последовательный порт и серийный номер из цифр.')
       }
-      entry = { id: create_id.value.trim(), kind: is_creating_kolida.value ? 'tps' : create_device_kind.value === 'tps' ? 'leica' : 'sensor', name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
+      const selected_driver_key = selected_create_driver.value.key.toLowerCase()
+      const device_kind = create_device_kind.value === 'sensor' ? 'sensor' : selected_driver_key === 'geocom' ? 'leica' : 'tps'
+      entry = { id: create_id.value.trim(), kind: device_kind, name: create_name.value.trim(), enabled: false, driver: selected_create_driver.value.key,
         connection: create_connection_type.value === 'tcp' ? { type: 'tcp', host: create_host.value.trim(), port } : { type: 'serial', serial_port: create_serial_port.value.trim(), baud, bus_address: address },
         options: {
           ...(is_creating_kolida.value ? { protocol_profile: 'kolida_kts591', kolida_serial: kolida_serial.value, initialize: false, face_mode: 'face_i' } : {}),
@@ -567,11 +617,35 @@ async function create_entry(): Promise<void> {
         device_id: create_cycle_type.value === 'leica' ? create_device_id.value : '',
         point_ids: create_cycle_type.value === 'leica' ? create_point_ids.value : [],
         sensor_ids: create_cycle_type.value === 'sensors' ? create_sensor_ids.value : [],
-        face_mode: 'per_point_two_face',
+        face_mode: create_face_mode.value,
         setup_id: is_kolida_cycle.value ? create_device_id.value : '', schedule: { enabled: false } }
     } else if (props.section === 'points') {
-      entry = { id: create_id.value.trim(), numeric_id: Math.max(0, ...entries.value.map((item) => Number(item.value.numeric_id) || 0)) + 1,
-        name: create_name.value.trim(), learn_only: true, reflector_height_m: 0, targetHeight: 0, lens_shift_mm: 0 }
+      const target_height = Number(create_point_target_height.value)
+      const reflector_height = Number(create_point_reflector_height.value)
+      const lens_shift = Number(create_point_lens_shift.value)
+      if (![target_height, reflector_height, lens_shift].every(Number.isFinite)) {
+        throw new Error('Target height, высота отражателя и смещение линзы должны быть корректными числами.')
+      }
+      const point_entry: Record<string, unknown> = {
+        id: create_id.value.trim(),
+        numeric_id: Math.max(0, ...entries.value.map((item) => Number(item.value.numeric_id) || 0)) + 1,
+        name: create_name.value.trim(),
+        learn_only: create_point_learn_only.value,
+        targetHeight: target_height,
+        reflector_height_m: reflector_height,
+        lens_shift_mm: lens_shift,
+      }
+      if (!create_point_learn_only.value) {
+        const northing_text = create_point_northing.value.trim()
+        const easting_text = create_point_easting.value.trim()
+        const height_text = create_point_height.value.trim()
+        const northing = Number(northing_text), easting = Number(easting_text), height = Number(height_text)
+        if (!northing_text || !easting_text || !height_text || ![northing, easting, height].every(Number.isFinite)) {
+          throw new Error('Для точки без Learned_only необходимо указать корректные Northing, Easting и Height.')
+        }
+        Object.assign(point_entry, { northing, easting, height })
+      }
+      entry = point_entry
     } else {
       const northing = Number(create_northing.value), easting = Number(create_easting.value), height = Number(create_height.value)
       if (![northing, easting, height].every(Number.isFinite)) throw new Error('Координаты должны быть числами.')
@@ -778,6 +852,10 @@ function stage_current_field(): void {
   else { try { value = JSON.parse(patch_json.value) } catch { error.value = 'Некорректный JSON.'; return } }
   try {
     const staged = make_patch(field_path.value, value)
+    if (props.section === 'devices' && field_path.value === 'driver') {
+      const driver = create_driver_catalog.value.find((item) => item.key === String(value))
+      if (driver?.device_kind === 'tps') staged.kind = String(value).toLowerCase() === 'geocom' ? 'leica' : 'tps'
+    }
     const merge = (target: Record<string, any>, source: Record<string, any>) => {
       for (const [key, child] of Object.entries(source)) {
         if (child && typeof child === 'object' && !Array.isArray(child)) {
@@ -860,6 +938,12 @@ async function save(): Promise<void> {
   try { patch = make_patch(field_path.value, value) } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Некорректный путь поля.'
     return
+  }
+  if (props.section === 'devices' && field_path.value === 'driver') {
+    const selected_driver = create_driver_catalog.value.find((driver) => driver.key === String(value))
+    if (selected_driver?.device_kind === 'tps') {
+      patch.kind = String(value).toLowerCase() === 'geocom' ? 'leica' : 'tps'
+    }
   }
   // A point cannot become a fixed point without known coordinates. Offer to
   // collect all three values before sending the single atomic PATCH.
@@ -962,6 +1046,16 @@ onMounted(load)
               <small v-if="tps_pending_command" role="status">Станция сообщает о незавершённой команде. Сначала остановите и сбросьте её.</small>
             </div>
             <label class="tps-step-field">Шаг поворота, градусы<input v-model="tps_step" type="number" min="0.001" max="5" step="0.001" :disabled="tps_busy" /></label>
+            <section class="tps-absolute-position" aria-label="Позиционирование по углам">
+              <h3>Поворот на заданные углы</h3>
+              <div class="tps-absolute-fields">
+                <label>Hz, градусы<input v-model="tps_target_hz" type="number" min="0" max="359.999999" step="0.000001" :disabled="tps_busy" /></label>
+                <label>V, градусы<input v-model="tps_target_v" type="number" min="0" :max="selected_tps_is_kolida ? 359.999999 : 179.999999" step="0.000001" :disabled="tps_busy" /></label>
+                <button class="btn btn-primary" type="button" :disabled="!tps_target_is_valid || tps_busy || !selected_tps_capabilities.aiming"
+                  @click="run_absolute_tps_position">Повернуть</button>
+              </div>
+              <p class="muted">Абсолютное угловое позиционирование. Поиск отражателя, ATR и измерения не запускаются.</p>
+            </section>
             <div class="tps-remote-pad" aria-label="Пульт поворота">
               <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button><span></span>
               <button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Поворот влево" @click="run_tps_control('left')">◀</button>
@@ -1115,6 +1209,7 @@ onMounted(load)
             <label><span class="field-label">Тип цикла</span><select v-model="create_cycle_type"><option value="leica">Тахеометр</option><option value="sensors">Датчики</option></select></label>
             <label><span class="field-label">Интервал, секунд</span><input v-model="create_interval" type="number" min="1" step="1" /></label>
             <label v-if="create_cycle_type === 'leica'"><span class="field-label">Тахеометр</span><CompactSelect v-model="create_device_id" :options="create_devices.filter(d => ['tps','leica','total_station'].includes(String(d.kind ?? '').toLowerCase())).map(d => ({ value: String(d.id ?? ''), label: String(d.name ?? d.id ?? '') }))" placeholder="Выберите тахеометр" /></label>
+            <label v-if="create_cycle_type === 'leica'"><span class="field-label">Face для цикла</span><select v-model="create_face_mode"><option value="face_i">Только Face I</option><option value="face_ii">Только Face II</option><option value="per_point_two_face">Оба Face</option></select><small class="muted">Измерения будут выполняться только в выбранном круге или в обоих кругах для каждой точки.</small></label>
             <p v-if="is_kolida_cycle" class="notice">KTS-591 · стояние {{ create_device_id }}.
               Для запуска обучите все пункты.</p>
             <label v-if="create_cycle_type === 'sensors'"><span class="field-label">Датчики (ID через запятую)</span><input :value="create_sensor_ids.join(', ')" @input="create_sensor_ids = ($event.target as HTMLInputElement).value.split(',').map(v => v.trim()).filter(Boolean)" placeholder="sensor-01, sensor-02" /></label>
@@ -1126,7 +1221,21 @@ onMounted(load)
             <label><span class="field-label">Восточная координата</span><input v-model="create_easting" type="number" step="any" /></label>
             <label><span class="field-label">Высота</span><input v-model="create_height" type="number" step="any" /></label>
           </template>
-          <p v-else class="muted">Будет создана новая точка для последующего обучения. Координаты можно задать позднее.</p>
+          <template v-else-if="section === 'points'">
+            <label class="boolean-editor"><input v-model="create_point_learn_only" type="checkbox" /> Learned_only (learn_only) — точка создаётся без координат и предназначена для ручного Learn</label>
+            <div v-if="!create_point_learn_only" class="point-coordinate-fields">
+              <label><span class="field-label">Northing, м</span><input v-model="create_point_northing" type="number" step="any" required /></label>
+              <label><span class="field-label">Easting, м</span><input v-model="create_point_easting" type="number" step="any" required /></label>
+              <label><span class="field-label">Height, м</span><input v-model="create_point_height" type="number" step="any" required /></label>
+            </div>
+            <div class="point-coordinate-fields">
+              <label><span class="field-label">targetHeight, м</span><input v-model="create_point_target_height" type="number" step="any" /></label>
+              <label><span class="field-label">reflector_height_m, м</span><input v-model="create_point_reflector_height" type="number" step="any" /></label>
+              <label><span class="field-label">lens_shift_mm, мм</span><input v-model="create_point_lens_shift" type="number" step="any" /></label>
+            </div>
+            <p class="muted">Параметры отражателя и линзы доступны для обоих типов точек. При выключенном Learned_only все три координаты обязательны.</p>
+          </template>
+          <p v-else class="muted">Настройте параметры нового стояния.</p>
           <button class="btn btn-primary" :disabled="saving || loading" @click="create_entry">{{ saving ? 'Создание…' : 'Создать запись' }}</button>
         </section>
         </details>
@@ -1203,6 +1312,10 @@ onMounted(load)
 .value-cell { min-width:100px; max-width:260px; overflow-wrap:anywhere; white-space:pre-wrap; font:12px/1.5 var(--font-mono,monospace); }
 .config-editor, .config-create { display:grid; gap:12px; }
 .create-check-list { display:grid; gap:7px; }
+.point-coordinate-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+.point-coordinate-fields label { display:grid; gap:5px; min-width:0; }
+.point-coordinate-fields input { width:100%; min-width:0; box-sizing:border-box; }
+@media(max-width:600px) { .point-coordinate-fields { grid-template-columns:minmax(0,1fr); } }
 .create-check { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; }
 .config-editor textarea { width:100%; font:12px/1.5 var(--font-mono,monospace); }
 .boolean-editor { display:flex; align-items:center; gap:10px; min-height:42px; }
@@ -1211,4 +1324,10 @@ onMounted(load)
 .array-item input { min-width:0; flex:1; }
 .config-editor select { max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @media(max-width:800px) { .config-layout { grid-template-columns:minmax(0,1fr); } .config-layout > * { width:100%; } .config-editor, .config-create { padding-inline:12px; } }
+.tps-absolute-position { display:grid; gap:8px; margin:12px 0; padding:12px; border:1px solid var(--border,#d8e0e8); border-radius:10px; }
+.tps-absolute-position h3 { margin:0; font-size:14px; }
+.tps-absolute-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:10px; align-items:end; }
+.tps-absolute-fields label { display:grid; gap:5px; font-size:12px; }
+.tps-absolute-fields input { min-width:0; width:100%; }
+@media(max-width:520px) { .tps-absolute-fields { grid-template-columns:repeat(2,minmax(0,1fr)); } .tps-absolute-fields button { grid-column:1/-1; } }
 </style>

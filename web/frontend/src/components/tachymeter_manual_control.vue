@@ -2,9 +2,10 @@
 import { computed, ref, watch } from 'vue'
 
 import {
-  kolida_recovery_action, execute_kolida_command, is_kolida_device, read_kolida_sequence,
+  kolida_recovery_action, kolida_unlock_motion, execute_kolida_command, is_kolida_device, read_kolida_sequence,
   activate_station_telescope,
   aim_station_telescope,
+  position_station_telescope,
   park_station_telescope,
   read_station_telescope_face,
   set_station_telescope_face,
@@ -25,6 +26,8 @@ const devices = ref<StationDevice[]>([])
 const drivers = ref<StationDeviceDriver[]>([])
 const selected_device_id = ref('')
 const step = ref('1')
+const target_hz = ref('0')
+const target_v = ref('0')
 const busy = ref(false)
 const loading = ref(false)
 const message = ref('')
@@ -50,6 +53,11 @@ const capabilities = computed(() => {
   }
 })
 const valid_step = computed(() => Number.isFinite(Number(step.value)) && Number(step.value) >= 0.001 && Number(step.value) <= 5)
+const valid_absolute_target = computed(() => {
+  const hz = Number(target_hz.value), v = Number(target_v.value)
+  const max_v = selected_device.value && is_kolida_device(selected_device.value) ? 360 : 180
+  return Number.isFinite(hz) && Number.isFinite(v) && hz >= 0 && hz < 360 && v >= 0 && v < max_v
+})
 const auto_activation = computed(() => selected_device.value?.options?.auto_activate === true)
 
 watch(selected_device_id, () => {
@@ -153,7 +161,7 @@ async function run_control(operation: 'left' | 'right' | 'up' | 'down' | 'activa
   if (is_aim && (!capabilities.value.aiming || !valid_step.value)) return
   if (operation === 'activate' && !capabilities.value.activation) return
   if (operation === 'park' && (!capabilities.value.parking
-    || !window.confirm('Перевести тахеометр в положение парковки (труба вниз)?'))) return
+    || !window.confirm('Повернуть тахеометр в нулевые угловые координаты Hz=0°, V=0°?'))) return
   busy.value = true
   message.value = ''
   error.value = ''
@@ -171,7 +179,7 @@ async function run_control(operation: 'left' | 'right' | 'up' | 'down' | 'activa
     if (operation === 'park' && payload.result.parked_downward !== true) throw new Error('Field_Node не подтвердил парковку тахеометра.')
     if (is_aim && payload.result.verified !== true) throw new Error('Прибор не подтвердил достижение целевого угла. Следующий шаг заблокирован.')
     if (Array.isArray(payload.result.after_rad)) last_angles.value = payload.result.after_rad
-    message.value = operation === 'park' ? 'Парковка подтверждена Field_Node.'
+    message.value = operation === 'park' ? 'Поворот в нулевые координаты подтверждён Field_Node.'
       : operation === 'activate' ? 'Активация подтверждена Field_Node.'
         : `Выполнен и проверен один шаг ${delta}°. Для следующего шага нажмите кнопку ещё раз.`
   } catch (cause) {
@@ -182,6 +190,31 @@ async function run_control(operation: 'left' | 'right' | 'up' | 'down' | 'activa
       await refresh_face()
       await refresh_pending_status()
     }
+  }
+}
+
+async function run_absolute_position(): Promise<void> {
+  const device = selected_device.value
+  if (!station_connected.value || !device?.enabled || busy.value || !capabilities.value.aiming || !valid_absolute_target.value) return
+  busy.value = true
+  message.value = ''
+  error.value = ''
+  try {
+    const response = await position_station_telescope(station_connection.value, device.id,
+      Number(target_hz.value), Number(target_v.value))
+    if (response?.ok !== true || response.result?.verified !== true) {
+      throw new Error('Field_Node не подтвердил достижение заданных углов.')
+    }
+    const angles = response.result.after_rad
+    if (Array.isArray(angles) && angles.length >= 2 && angles.every(value => typeof value === 'number')) {
+      last_angles.value = [Number(angles[0]), Number(angles[1])]
+    }
+    message.value = `Поворот на Hz ${Number(target_hz.value)}° / V ${Number(target_v.value)}° подтверждён.`
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось повернуть тахеометр на заданные углы.'
+  } finally {
+    busy.value = false
+    await refresh_pending_status()
   }
 }
 
@@ -224,6 +257,25 @@ async function recovery_action(action: 'cancel-all' | 'check-after-restart'): Pr
     message.value = response.result.message || 'Операция завершена.'
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Операция не завершена.'
+  } finally {
+    busy.value = false
+    await refresh_pending_status()
+  }
+}
+
+async function unlock_motion(): Promise<void> {
+  const device = selected_device.value
+  if (!station_connected.value || !device?.enabled || busy.value || !is_kolida_device(device)) return
+  if (!window.confirm('Физически перезапустите тахеометр. Прибор неподвижен? Очередь команд не подтверждена программно.')) return
+  if (!window.confirm('Снять блокировку движения у выбранного прибора? Старая цель будет удалена. Продолжайте только после физического перезапуска.')) return
+  busy.value = true
+  message.value = ''
+  error.value = ''
+  try {
+    const response = await kolida_unlock_motion(station_connection.value, device.id)
+    message.value = response.result.message || 'Операция завершена.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Блокировка не снята.'
   } finally {
     busy.value = false
     await refresh_pending_status()
@@ -328,6 +380,15 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
           <input v-model="step" type="number" min="0.001" max="5" step="0.001" inputmode="decimal" :disabled="busy" />
           <small>0,001–5°. Одно нажатие отправляет одну позиционную команду. Удержание не повторяет её.</small>
         </label>
+        <section class="absolute-position-control" aria-label="Позиционирование по абсолютным углам">
+          <strong>Поворот на заданные углы</strong>
+          <div class="absolute-position-fields">
+            <label>Hz, градусы<input v-model="target_hz" type="number" min="0" max="359.999999" step="0.000001" :disabled="busy" /></label>
+            <label>V, градусы<input v-model="target_v" type="number" min="0" :max="selected_device && is_kolida_device(selected_device) ? 359.999999 : 179.999999" step="0.000001" :disabled="busy" /></label>
+            <button class="btn btn-primary" type="button" :disabled="busy || !capabilities.aiming || !valid_absolute_target" @click="run_absolute_position">Повернуть</button>
+          </div>
+          <small>Прямое угловое позиционирование. Поиск отражателя, ATR и измерения не запускаются.</small>
+        </section>
         <div class="tps-remote-pad" aria-label="Пошаговое управление наведением">
           <span></span>
           <button class="btn" type="button" :disabled="!selected_device?.enabled || !capabilities.aiming || !valid_step || busy" aria-label="Наклон вверх" @click="run_control('up')">▲</button>
@@ -352,6 +413,7 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
           <strong>Есть незавершённая команда.</strong> Новые движения могут быть заблокированы до проверки или сброса.
           <button v-if="selected_device && is_kolida_device(selected_device)" class="btn btn-danger" type="button" :disabled="busy || !selected_device?.enabled" @click="recovery_action('cancel-all')">Отменить все локальные команды</button>
           <button v-if="selected_device && is_kolida_device(selected_device)" class="btn" type="button" :disabled="busy || !selected_device?.enabled" @click="recovery_action('check-after-restart')">Проверить после перезапуска</button>
+          <button v-if="selected_device && is_kolida_device(selected_device)" class="btn btn-danger" type="button" :disabled="busy || !selected_device?.enabled" @click="unlock_motion">Снять блокировку движения</button>
           <button class="btn btn-danger" type="button" :disabled="busy || !selected_device?.enabled" @click="reset_pending_command">Сбросить незавершённую команду</button>
         </div>
       </template>
@@ -387,6 +449,10 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
   box-shadow: 0 20px 70px rgb(0 0 0 / 30%);
 }
 .tps-control-panel { display: grid; gap: 12px; min-width: 0; }
+.absolute-position-control { display:grid; gap:8px; padding:12px; border:1px solid var(--border,#64748b55); border-radius:10px; }
+.absolute-position-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:10px; align-items:end; }
+.absolute-position-fields label { display:grid; gap:5px; }
+@media(max-width:480px) { .absolute-position-fields { grid-template-columns:repeat(2,minmax(0,1fr)); } .absolute-position-fields button { grid-column:1/-1; } }
 .tps-control-panel label { display: grid; gap: 6px; }
 .tps-control-panel input, .tps-control-panel select { width: 100%; min-width: 0; }
 .tps-control-panel small { color: var(--text-secondary); }

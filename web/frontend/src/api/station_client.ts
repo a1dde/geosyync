@@ -392,7 +392,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending|cancel-all|check-after-restart)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending|cancel-all|check-after-restart|unlock-motion)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -1304,6 +1304,21 @@ export async function aim_station_telescope(
   })
 }
 
+export async function position_station_telescope(
+  connection: StationConnection, device_id: string,
+  horizontal_angle_deg: number, vertical_angle_deg: number,
+): Promise<{ ok: true; result: Record<string, unknown> }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  if (!Number.isFinite(horizontal_angle_deg) || !Number.isFinite(vertical_angle_deg)
+    || horizontal_angle_deg < 0 || horizontal_angle_deg >= 360
+    || vertical_angle_deg < 0 || vertical_angle_deg > 360) {
+    throw new Error('Укажите Hz от 0 до 360° и V от 0 до 360°.')
+  }
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/aim`, {
+    method: 'POST', body: { horizontal_angle_deg, vertical_angle_deg },
+  })
+}
+
 export async function activate_station_telescope(
   connection: StationConnection, device_id: string,
 ): Promise<unknown> {
@@ -1402,4 +1417,11 @@ export async function read_station_logs(
 export async function kolida_recovery_action(connection: StationConnection, device_id: string, action: 'cancel-all' | 'check-after-restart'): Promise<{ok: true; result: {ok: boolean; message?: string; motion_blocked?: boolean}}> {
   const id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request(connection, `${STATION_API_PREFIX}/tps/${id}/${action}`, {method: 'POST'})
+}
+
+export async function kolida_unlock_motion(connection: StationConnection, device_id: string): Promise<{ok: true; result: {ok: boolean; message?: string; motion_blocked?: boolean}}> {
+  const id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${id}/unlock-motion`, {
+    method: 'POST', body: {confirm_physical_restart: true, confirm_stationary: true},
+  })
 }
