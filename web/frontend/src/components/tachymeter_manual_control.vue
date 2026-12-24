@@ -193,9 +193,11 @@ async function reset_pending_command(): Promise<void> {
   try {
     const response = await reset_station_telescope_pending(station_connection.value, device.id)
     if (response?.ok !== true) throw new Error('Field_Node не подтвердил сброс команды.')
-    if (response.result?.reset !== true) {
+    if (response.result?.reason === 'no_pending_command') {
       pending_command.value = false
       message.value = 'Незавершённой команды для сброса нет.'
+    } else if (response.result?.reset !== true) {
+      throw new Error(response.result?.message || 'Безопасный сброс не подтверждён.')
     } else {
       pending_command.value = false
       message.value = response.result.message || 'Команда сброшена после подтверждённой остановки.'

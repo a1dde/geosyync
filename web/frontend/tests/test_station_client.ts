@@ -28,6 +28,7 @@ import {
   read_station_sensor_drivers,
   read_station_device_drivers,
   aim_station_telescope,
+  reset_station_telescope_pending,
   activate_station_telescope,
   park_station_telescope,
   choose_default_tps_device,
@@ -739,5 +740,18 @@ describe('KTS-591 recovery', () => {
     if (allowed) await expect(check).resolves.toBeUndefined()
     else await expect(check).rejects.toThrow('Предыдущая операция')
     expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+
+describe('KTS-591 pending reset route', () => {
+  it('allows only the authenticated POST reset endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(respond({ok: true, result: {ok: true, reset: false, reason: 'no_pending_command'}}))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(reset_station_telescope_pending(CONNECTION, 'leica-auto-COM3')).resolves.toMatchObject({ok:true})
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/tps/leica-auto-COM3/reset-pending')
+    await expect(station_request(CONNECTION, '/api/v1/tps/leica-auto-COM3/reset-pending')).rejects.toThrow()
+    vi.unstubAllGlobals()
   })
 })

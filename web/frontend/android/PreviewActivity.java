@@ -605,7 +605,7 @@ public final class PreviewActivity extends Activity {
     }
 
     private static boolean is_tps_operation_path(String path) throws Exception {
-        Matcher matcher = Pattern.compile("/tps/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/(learn|measure|activate|park|aim)")
+        Matcher matcher = Pattern.compile("/tps/((?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+)/(learn|measure|activate|park|aim|reset-pending)")
             .matcher(path);
         if (!matcher.matches()) return false;
         String device_id = URLDecoder.decode(matcher.group(1), "UTF-8");
