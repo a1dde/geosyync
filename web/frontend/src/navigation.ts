@@ -11,6 +11,7 @@ export interface NavItem {
 }
 export const NAVIGATION: readonly NavItem[] = [
   { name: 'field_node', path: '/field-node', label: 'Узел', group: 'SETUP' },
+  { name: 'readiness', path: '/readiness', label: 'Подготовка станции', group: 'SETUP' },
   { name: 'station_config', path: '/station-config', label: 'Параметры', group: 'SETUP' },
   { name: 'connection_config', path: '/connection', label: 'Связь', group: 'SETUP' },
   { name: 'wifi', path: '/wifi', label: 'Wi-Fi', group: 'SETUP' },
@@ -18,7 +19,7 @@ export const NAVIGATION: readonly NavItem[] = [
   { name: 'sensors', path: '/sensors', label: 'Датчики', group: 'SETUP' },
   { name: 'points', path: '/points', label: 'Пункты', group: 'SETUP' },
   { name: 'setups', path: '/setups', label: 'Стояния', group: 'SETUP' },
-  { name: 'schedule', path: '/schedule', label: 'Расписание', group: 'SETUP' },
+  { name: 'schedule', path: '/schedule', label: 'Циклы', group: 'SETUP' },
   { name: 'operations', path: '/operations', label: 'Операции', group: 'FIELD' },
   { name: 'data', path: '/data', label: 'Данные', group: 'FIELD' },
   { name: 'output', path: '/output', label: 'Вывод', group: 'FIELD' },

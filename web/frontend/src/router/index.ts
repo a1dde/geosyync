@@ -17,6 +17,7 @@ const config_views: Record<string, () => Promise<{ default: Component }>> = {
 
 const views: Record<string, () => Promise<{ default: Component }>> = {
   field_node: () => import('@/views/station_home_view.vue'),
+  readiness: () => import('@/views/station_readiness_view.vue'),
   ...config_views,
   operations: () => import('@/views/station_operations_view.vue'),
   output: () => import('@/views/station_output_view.vue'),
@@ -31,7 +32,7 @@ const config_props: Record<string, Record<string, unknown>> = {
   sensors: { section: 'devices', title: 'Датчики', device_kind: 'sensor' },
   points: { section: 'points', title: 'Пункты' },
   setups: { section: 'setups', title: 'Стояния' },
-  schedule: { section: 'cycles', title: 'Расписание и циклы' },
+  schedule: { section: 'cycles', title: 'Циклы' },
 }
 
 function build_route(name: string, path: string, label: string, group: string): RouteRecordRaw {

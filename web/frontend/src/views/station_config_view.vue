@@ -1213,7 +1213,7 @@ onMounted(load)
             <p v-if="is_kolida_cycle" class="notice">KTS-591 · стояние {{ create_device_id }}.
               Для запуска обучите все пункты.</p>
             <label v-if="create_cycle_type === 'sensors'"><span class="field-label">Датчики (ID через запятую)</span><input :value="create_sensor_ids.join(', ')" @input="create_sensor_ids = ($event.target as HTMLInputElement).value.split(',').map(v => v.trim()).filter(Boolean)" placeholder="sensor-01, sensor-02" /></label>
-            <div v-if="create_cycle_type === 'leica'" class="create-check-list"><span class="field-label">Точки цикла</span><label v-for="point in create_points" :key="String(point.id)" class="create-check"><input v-model="create_point_ids" type="checkbox" :value="String(point.id)" /> {{ point.name ?? point.id }}</label><p v-if="!create_points.length" class="muted">Сначала добавьте хотя бы одну контрольную точку.</p></div>
+            <div v-if="create_cycle_type === 'leica'" class="create-check-list"><span class="field-label">Точки цикла</span><label v-for="point in create_points" :key="String(point.id)" class="create-check"><input v-model="create_point_ids" type="checkbox" :value="String(point.id)" /><span class="create-check-name">{{ point.name ?? point.id }}</span></label><p v-if="!create_points.length" class="muted">Сначала добавьте хотя бы одну контрольную точку.</p></div>
             <label class="boolean-editor"><input v-model="create_enabled" type="checkbox" /> Включить цикл сразу после создания</label>
           </template>
           <template v-else-if="section === 'setups'">
@@ -1316,7 +1316,37 @@ onMounted(load)
 .point-coordinate-fields label { display:grid; gap:5px; min-width:0; }
 .point-coordinate-fields input { width:100%; min-width:0; box-sizing:border-box; }
 @media(max-width:600px) { .point-coordinate-fields { grid-template-columns:minmax(0,1fr); } }
-.create-check { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; }
+.create-check {
+  display:grid;
+  grid-template-columns:16px minmax(0,1fr);
+  align-items:center;
+  gap:10px;
+  width:100%;
+  min-width:0;
+  box-sizing:border-box;
+  padding:9px 11px;
+  border:1px solid var(--border);
+  border-radius:8px;
+  cursor:pointer;
+  text-align:left;
+}
+.create-check input[type="checkbox"] {
+  display:block;
+  width:16px !important;
+  min-width:16px;
+  height:16px;
+  margin:0;
+  padding:0;
+  flex:none;
+  justify-self:start;
+}
+.create-check-name {
+  display:block;
+  min-width:0;
+  overflow-wrap:anywhere;
+  word-break:normal;
+  line-height:1.4;
+}
 .config-editor textarea { width:100%; font:12px/1.5 var(--font-mono,monospace); }
 .boolean-editor { display:flex; align-items:center; gap:10px; min-height:42px; }
 .array-editor { display:grid; gap:8px; }

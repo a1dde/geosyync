@@ -8,8 +8,8 @@ import { NAVIGATION, NAV_GROUPS, get_items_in_group } from '@/navigation'
 import { routes } from '@/router'
 
 const EXPECTED_ORDER = [
-  'Узел', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
-  'Пункты', 'Стояния', 'Расписание', 'Операции', 'Данные', 'Вывод',
+  'Узел', 'Подготовка станции', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
+  'Пункты', 'Стояния', 'Циклы', 'Операции', 'Данные', 'Вывод',
 ] as const
 
 const QUARANTINED = [
@@ -33,8 +33,8 @@ describe('navigation', () => {
   it('assigns the tabs to the SETUP and FIELD groups only', () => {
     expect(NAV_GROUPS).toEqual(['SETUP', 'FIELD'])
     expect(get_items_in_group('SETUP').map((item) => item.label)).toEqual([
-      'Узел', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
-      'Пункты', 'Стояния', 'Расписание',
+      'Узел', 'Подготовка станции', 'Параметры', 'Связь', 'Wi-Fi', 'Тахеометры', 'Датчики',
+      'Пункты', 'Стояния', 'Циклы',
     ])
     expect(get_items_in_group('FIELD').map((item) => item.label)).toEqual(['Операции', 'Данные', 'Вывод'])
   })

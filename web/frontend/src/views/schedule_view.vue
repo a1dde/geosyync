@@ -162,7 +162,7 @@ async function handle_sequence_saved(sequence: CycleSequence): Promise<void> {
   close_editor()
   sequence_groups.value.delete(sequence.id)
   void load_members(sequence.id)
-  saved.value = `Расписание «${sequence.name}» сохранено. Интервал: ${format_period(sequence.period_seconds)}`
+  saved.value = `Цикл «${sequence.name}» сохранён. Интервал: ${format_period(sequence.period_seconds)}`
 }
 
 async function reload_all(): Promise<void> {
@@ -185,7 +185,7 @@ onBeforeUnmount(() => clearInterval(scheduler_timer))
 <template>
   <section>
     <PageHeader
-      title="Расписание"
+      title="Циклы"
     >
       <template #actions>
         <button

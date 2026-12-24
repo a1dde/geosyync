@@ -147,8 +147,8 @@ const is_loading_sensor_readings = ref(false)
 const run_blocker = computed(() => {
   if (schedules.error.value) return schedules.error.value
   if (schedule_id.value === '') return 'Выберите расписание'
-  if (is_sequence_loading.value) return 'Загружаем расписание…'
-  if (!sequence.value) return sequence_error.value || 'Расписание недоступно.'
+  if (is_sequence_loading.value) return 'Загружаем циклы…'
+  if (!sequence.value) return sequence_error.value || 'Список циклов недоступен.'
   if (!sequence.value.station) return sequence.value.setup_id
     ? 'Назначенная станция недоступна.' : 'Назначьте станцию в расписании.'
   if (!sequence.value.groups.length) return 'Добавьте группы в расписание.'
@@ -384,7 +384,7 @@ onMounted(() => {
             <input v-model="schedule_search" type="search" maxlength="100" />
           </label>
           <label class="wide">
-            <span class="field-label">Расписание</span>
+            <span class="field-label">Цикл</span>
             <select v-model="schedule_id" :disabled="schedules.is_loading.value">
               <option value="">Выберите расписание</option>
               <option v-if="sequence && !schedule_options.some((item) => item.id === sequence?.data.id)" :value="sequence.data.id">
