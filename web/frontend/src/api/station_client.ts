@@ -1122,7 +1122,13 @@ export async function read_station_config_references(
   const safe_id = String(item_id).trim()
   if (!safe_id) throw new Error('Не указан идентификатор конфигурации.')
   if (window.GeosyncStationBridge) {
-    return run_station_command(connection, 'get_config_references', { section, item_id: safe_id }) as Promise<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>
+    const response = await run_station_command(connection, 'get_config_references', { section, item_id: safe_id })
+    const result = _is_record(response) && response.ok === true ? response.result : null
+    if (!_is_record(result) || result.section !== section || result.id !== safe_id
+      || !Array.isArray(result.references) || !Array.isArray(result.cycles_to_remove)) {
+      throw new Error('Станция не подтвердила список зависимостей.')
+    }
+    return { section, id: safe_id, references: result.references, cycles_to_remove: result.cycles_to_remove }
   }
   return station_request<{ section: string; id: string; references: Array<{ type: string; id: string; name?: string }>; cycles_to_remove: string[] }>(connection,
     `${STATION_API_PREFIX}/config/${encodeURIComponent(section)}/${encodeURIComponent(safe_id)}/references`,
@@ -1307,14 +1313,14 @@ export async function activate_station_telescope(
 
 export async function read_station_telescope_face(
   connection: StationConnection, device_id: string,
-): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] | null } }> {
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, { method: 'GET' })
 }
 
 export async function set_station_telescope_face(
   connection: StationConnection, device_id: string, face: 'face_i' | 'face_ii',
-): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] } }> {
+): Promise<{ ok: true; result: { face: 'face_i' | 'face_ii'; angles_rad?: number[] | null } }> {
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/face`, {
     method: 'POST', body: { face },

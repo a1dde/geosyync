@@ -9,6 +9,7 @@ import {
   get_kolida_cycle_error, read_station_points, read_station_setups,
   is_kolida_device, choose_default_tps_device, read_station_devices, create_station_config_entry, create_station_device_config, patch_station_config,
   aim_station_telescope, park_station_telescope, read_station_telescope_face, set_station_telescope_face,
+  read_station_status, reset_station_telescope_pending,
   delete_station_config_entry, reset_station_config,
   read_station_config_section, read_station_config_schema, read_station_config_references, read_station_device_drivers,
   type StationConfigSection, type StationDeviceDriver,
@@ -88,6 +89,7 @@ const tps_error = ref('')
 const tps_last_angles = ref<number[] | null>(null)
 const tps_current_face = ref<'face_i' | 'face_ii' | null>(null)
 const tps_face_angles = ref<number[] | null>(null)
+const tps_pending_command = ref(false)
 
 type ConfigEntry = { id: string; label: string; value: Record<string, unknown> }
 type FieldOption = { path: string; label: string }
@@ -299,10 +301,59 @@ async function change_tps_face(face: 'face_i' | 'face_ii'): Promise<void> {
   } finally { tps_busy.value = false }
 }
 
+async function refresh_tps_pending_state(): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value) {
+    tps_pending_command.value = false
+    return
+  }
+  try {
+    const response = await read_station_status(station_connection.value)
+    const sessions = response.leica_sessions
+    const session = typeof sessions === 'object' && sessions !== null
+      ? (sessions as Record<string, unknown>)[device.id] : null
+    if (typeof session === 'object' && session !== null) {
+      const state = session as Record<string, unknown>
+      tps_pending_command.value = state.reset_available === true
+        || state.motion_stop_required === true || Boolean(state.kolida_pending)
+    } else tps_pending_command.value = false
+  } catch {
+    // Fail closed: without station status, the UI must not imply the device is idle.
+    tps_pending_command.value = true
+  }
+}
+
 function open_tps_remote(): void {
   tps_remote_open.value = true
   tps_current_face.value = null
-  void refresh_tps_face()
+  void Promise.all([refresh_tps_face(), refresh_tps_pending_state()])
+}
+
+async function reset_tps_pending(): Promise<void> {
+  const device = selected.value
+  if (!device || !device.value.enabled || !station_connected.value || tps_busy.value || saving.value) return
+  if (!window.confirm('Остановить движение, проверить состояние тахеометра и отменить последнюю незавершённую команду?')) return
+  tps_busy.value = true
+  tps_error.value = ''
+  tps_message.value = ''
+  let reset_succeeded = false
+  try {
+    const response = await reset_station_telescope_pending(station_connection.value, device.id)
+    if (!response?.ok || response.result?.ok !== true || response.result?.reset !== true) {
+      throw new Error(response?.result?.reason === 'no_pending_command'
+        ? 'У тахеометра нет незавершённой команды.'
+        : 'Field_Node не подтвердил безопасный сброс последней команды.')
+    }
+    tps_pending_command.value = false
+    reset_succeeded = true
+    tps_message.value = response.result.message || 'Последняя команда отменена после подтверждённой остановки.'
+  } catch (cause) {
+    tps_error.value = cause instanceof Error ? cause.message : 'Не удалось сбросить последнюю команду.'
+  } finally {
+    tps_busy.value = false
+    if (reset_succeeded) await refresh_tps_face()
+    await refresh_tps_pending_state()
+  }
 }
 
 async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'park'): Promise<void> {
@@ -340,7 +391,10 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'pa
     tps_message.value = operation === 'park' ? 'Парковка подтверждена Field_Node.' : `Позиционирование на шаг ${step}° выполнено и проверено.`
   } catch (cause) {
     tps_error.value = cause instanceof Error ? cause.message : 'Команда тахеометру не выполнена.'
-  } finally { tps_busy.value = false }
+  } finally {
+    tps_busy.value = false
+    await refresh_tps_pending_state()
+  }
 }
 watch(create_device_kind, () => { create_driver.value = '' })
 
@@ -902,6 +956,11 @@ onMounted(load)
                 <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_ii' }" :disabled="tps_busy || tps_current_face === 'face_ii'" @click="change_tps_face('face_ii')">Face II</button>
               </div>
             </section>
+            <div class="tps-face-actions">
+              <button class="btn btn-danger" type="button" :disabled="!tps_pending_command || tps_busy || saving"
+                @click="reset_tps_pending">Сбросить последнюю команду</button>
+              <small v-if="tps_pending_command" role="status">Станция сообщает о незавершённой команде. Сначала остановите и сбросьте её.</small>
+            </div>
             <label class="tps-step-field">Шаг поворота, градусы<input v-model="tps_step" type="number" min="0.001" max="5" step="0.001" :disabled="tps_busy" /></label>
             <div class="tps-remote-pad" aria-label="Пульт поворота">
               <span></span><button class="btn" type="button" :disabled="!selected_tps_capabilities.aiming || !tps_step_is_valid || tps_busy" aria-label="Наклон вверх" @click="run_tps_control('up')">▲</button><span></span>

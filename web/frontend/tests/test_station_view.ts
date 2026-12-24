@@ -169,10 +169,12 @@ describe('station screen', () => {
     const aim_spy = vi.spyOn(station_client, 'aim_station_telescope').mockResolvedValue({
       ok: true, result: { ok: true, verified: true, after_rad: [1.25, 1.5] },
     })
-    const wrapper = mount(StationView)
+    const wrapper = mount(StationView, { global: { stubs: { teleport: true } } })
     await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
     await wrapper.find('input[type="password"]').setValue('station-token')
     await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'Ручное управление')!.trigger('click')
     await flushPromises()
 
     const step = wrapper.find('input[aria-label="Угол одного шага наведения в градусах"]')
@@ -201,10 +203,12 @@ describe('station screen', () => {
     ])
     const aim_spy = vi.spyOn(station_client, 'aim_station_telescope')
     const activate_spy = vi.spyOn(station_client, 'activate_station_telescope')
-    const wrapper = mount(StationView)
+    const wrapper = mount(StationView, { global: { stubs: { teleport: true } } })
     await wrapper.find('input[type="url"]').setValue('http://192.168.77.1:8766')
     await wrapper.find('input[type="password"]').setValue('station-token')
     await wrapper.find('form').trigger('submit')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === 'Ручное управление')!.trigger('click')
     await flushPromises()
     expect((wrapper.find('button[aria-label="Поворот вправо"]').element as HTMLButtonElement).disabled).toBe(true)
     expect((wrapper.findAll('button').find(button => button.text() === 'Активировать прибор')!.element as HTMLButtonElement).disabled).toBe(true)

@@ -33,7 +33,7 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
   vi.stubGlobal('fetch', send)
   station_connection.value = { base_url: location.origin, token: 'sim-only' }
   station_connected.value = true
-  const panel = mount(Operations, { global: { stubs: { StationResultPanel: true } } })
+  const panel = mount(Operations, { global: { stubs: { StationResultPanel: true, teleport: true } } })
   const click = async (label: string) => {
     const button = panel.findAll('button').find(item => item.text() === label)
     expect(button?.element.disabled, panel.text().slice(-400)).toBe(false)
@@ -41,16 +41,17 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
   }
   const done = async () => {
     await panel.vm.$nextTick()
-    await vi.waitFor(() => expect(panel.get('button').element.disabled).toBe(false), { timeout: 10000 })
+    await vi.waitFor(() => expect(panel.findAll('button').find(item => item.text() === 'Обновить' && !item.element.closest('[role=dialog]'))!.element.disabled).toBe(false), { timeout: 10000 })
     expect(panel.find('.notice-error').exists(), panel.text().slice(-400)).toBe(false)
   }
   vi.stubGlobal('confirm', () => true)
-  const remote = mount(ManualControl, { global: { stubs: { teleport: true } } })
+  const remote = panel.getComponent(ManualControl)
   const manual = async (label: string) => {
     const button = remote.findAll('button').find(item => item.text() === label)
     expect(button?.element.disabled, remote.text().slice(-400)).toBe(false)
     await button!.trigger('click')
     await vi.waitFor(() => expect(remote.text()).not.toContain('Ожидание подтверждения'), { timeout: 10000 })
+    await vi.waitFor(() => expect(remote.text()).not.toContain('Определение…'))
     expect(remote.find('.notice-error').exists(), remote.text().slice(-400)).toBe(false)
   }
   const face = async (target: string) => {
@@ -79,10 +80,14 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     for (const label of ['◀', '▶', '▲', '▼', 'Наведение ATR', 'Измерить расстояние', 'Запрос остановки']) await manual(label)
     await face('face_ii')
     await face('face_i')
+    await remote.get('[aria-label="Закрыть пульт"]').trigger('click')
     await click('Learn')
     for (const point of ['P1', 'P2']) {
       if (point === 'P2') {
+        await manual('Ручное управление')
+        await vi.waitFor(() => expect(remote.find('input[type=number]').exists()).toBe(true))
         await manual('▶')
+        await remote.get('[aria-label="Закрыть пульт"]').trigger('click')
         await click('Learn')
       }
       await panel.findAll('select')[1].setValue(point)
@@ -103,6 +108,8 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     expect(last?.body.result.ok_count).toBe(2)
     expect(last?.body.result.measurements.map((item: { faces_measured: number }) => item.faces_measured)).toEqual([2, 2])
     if (auto_park) expect(last?.v).toBeCloseTo(Math.PI, 9)
+    await manual('Ручное управление')
+    await vi.waitFor(() => expect(remote.find('input[type=number]').exists()).toBe(true))
     if (auto_park) await manual('▲')
     await face('face_ii')
     await manual('Парковка')
@@ -113,7 +120,6 @@ it.skipIf(!python).each([false, true])('drives Vue and Field_Node with auto park
     expect(last?.v).toBeCloseTo(Math.PI - Math.PI / 3600, 8)
     expect(commands.filter(cmd => cmd.startsWith('2108:'))).toHaveLength(11)
   } finally {
-    remote.unmount()
     panel.unmount()
     child.stdin.end()
     station_connected.value = false

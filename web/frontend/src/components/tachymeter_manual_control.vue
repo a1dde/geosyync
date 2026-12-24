@@ -19,6 +19,7 @@ import {
 } from '@/api/station_client'
 import { station_connected, station_connection } from '@/api/station_session'
 
+defineProps<{ disabled?: boolean }>()
 const is_open = ref(false)
 const devices = ref<StationDevice[]>([])
 const drivers = ref<StationDeviceDriver[]>([])
@@ -56,14 +57,14 @@ watch(selected_device_id, () => {
   error.value = ''
   last_angles.value = null
   current_face.value = null
-  if (selected_device_id.value && station_connected.value) {
+  if (!loading.value && selected_device_id.value && station_connected.value) {
     void refresh_face()
     void refresh_pending_status()
   }
 })
 
 watch(station_connected, connected => {
-  if (connected) void reload()
+  if (connected && is_open.value) void reload()
   else {
     devices.value = []
     drivers.value = []
@@ -217,9 +218,11 @@ async function reset_pending_command(): Promise<void> {
   try {
     const response = await reset_station_telescope_pending(station_connection.value, device.id)
     if (response?.ok !== true) throw new Error('Field_Node не подтвердил сброс команды.')
-    if (response.result?.reset !== true) {
+    if (response.result?.reason === 'no_pending_command') {
       pending_command.value = false
       message.value = 'Незавершённой команды для сброса нет.'
+    } else if (response.result?.reset !== true) {
+      throw new Error(response.result?.message || 'Безопасный сброс не подтверждён.')
     } else {
       pending_command.value = false
       message.value = response.result.message || 'Команда сброшена после подтверждённой остановки.'
@@ -253,7 +256,7 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
 </script>
 
 <template>
-  <button class="btn btn-primary" type="button" @click="open_remote">
+  <button class="btn btn-primary" type="button" :disabled="disabled" @click="open_remote">
     Ручное управление
   </button>
   <Teleport to="body">

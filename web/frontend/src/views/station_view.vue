@@ -21,6 +21,9 @@ import {
   aim_station_telescope,
   activate_station_telescope,
   park_station_telescope,
+  read_station_telescope_face,
+  set_station_telescope_face,
+  reset_station_telescope_pending,
   is_kolida_device,
   choose_default_tps_device,
   read_station_discovered_devices,
@@ -68,6 +71,9 @@ const tps_control_message = ref('')
 const tps_control_error = ref('')
 const tps_control_running = ref(false)
 const tps_control_last_angles = ref<number[] | null>(null)
+const tps_current_face = ref<'face_i' | 'face_ii' | null>(null)
+const tps_pending_command = ref(false)
+const tps_face_busy = ref(false)
 const tps_remote_open = ref(false)
 const device_discovery = ref<StationDeviceDiscovery | null>(null)
 const points = ref<StationPoint[]>([])
@@ -415,6 +421,8 @@ const tps_step_is_valid = computed(() => {
 
 watch(selected_device_id, () => {
   tps_control_last_angles.value = null
+  tps_current_face.value = null
+  tps_pending_command.value = false
   tps_control_message.value = ''
   tps_control_error.value = ''
 })
@@ -758,6 +766,100 @@ async function set_tps_auto_activation(enabled: boolean): Promise<void> {
   }
 }
 
+async function refresh_tps_face(): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || !device.enabled || !is_connected.value) return
+  tps_face_busy.value = true
+  try {
+    const response = await read_station_telescope_face(connection.value, device.id)
+    tps_current_face.value = response?.ok && response.result?.face ? response.result.face : null
+  } catch (error) {
+    tps_current_face.value = null
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось прочитать текущий Face.'
+  } finally {
+    tps_face_busy.value = false
+  }
+}
+
+async function refresh_tps_pending_state(): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || !device.enabled || !is_connected.value) {
+    tps_pending_command.value = false
+    return
+  }
+  try {
+    const response = await read_station_status(connection.value)
+    const sessions = response.leica_sessions
+    const session = typeof sessions === 'object' && sessions !== null
+      ? (sessions as Record<string, unknown>)[device.id] : null
+    if (typeof session === 'object' && session !== null) {
+      const state = session as Record<string, unknown>
+      tps_pending_command.value = state.reset_available === true
+        || state.motion_stop_required === true || Boolean(state.kolida_pending)
+    } else {
+      tps_pending_command.value = false
+    }
+  } catch {
+    // Do not guess that an operation is safe when status cannot be read.
+    tps_pending_command.value = true
+  }
+}
+
+function open_tps_remote(): void {
+  tps_remote_open.value = true
+  tps_current_face.value = null
+  tps_control_error.value = ''
+  void Promise.all([refresh_tps_face(), refresh_tps_pending_state()])
+}
+
+async function change_tps_face(face: 'face_i' | 'face_ii'): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || !device.enabled || !is_connected.value || command_busy.value || manual_busy.value) return
+  if (!window.confirm(`Переключить тахеометр на Face ${face === 'face_i' ? 'I' : 'II'}?`)) return
+  command_busy.value = true
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  try {
+    const response = await set_station_telescope_face(connection.value, device.id, face)
+    if (!response?.ok || response.result?.face !== face) {
+      throw new Error('Field_Node не подтвердил переключение Face.')
+    }
+    tps_current_face.value = response.result.face
+    tps_control_message.value = `Тахеометр переключён на Face ${face === 'face_i' ? 'I' : 'II'}.`
+  } catch (error) {
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось переключить Face.'
+  } finally {
+    command_busy.value = false
+    void refresh_tps_pending_state()
+  }
+}
+
+async function reset_tps_pending(): Promise<void> {
+  const device = selected_instrument_device.value
+  if (!device || !device.enabled || !is_connected.value || command_busy.value || manual_busy.value) return
+  if (!window.confirm('Остановить движение, проверить состояние тахеометра и отменить последнюю незавершённую команду?')) return
+  command_busy.value = true
+  tps_control_error.value = ''
+  tps_control_message.value = ''
+  try {
+    const response = await reset_station_telescope_pending(connection.value, device.id)
+    if (!response?.ok || response.result?.ok !== true || response.result?.reset !== true) {
+      throw new Error(response?.result?.reason === 'no_pending_command'
+        ? 'У тахеометра нет незавершённой команды.'
+        : 'Field_Node не подтвердил безопасный сброс последней команды.')
+    }
+    tps_pending_command.value = false
+    tps_control_message.value = response.result.message
+      || 'Последняя команда отменена после подтверждённой остановки.'
+    await refresh_tps_face()
+  } catch (error) {
+    tps_control_error.value = error instanceof Error ? error.message : 'Не удалось сбросить последнюю команду.'
+  } finally {
+    command_busy.value = false
+    await refresh_tps_pending_state()
+  }
+}
+
 async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'activate' | 'park'): Promise<void> {
   const device = selected_instrument_device.value
   if (!is_connected.value || !device || !device.enabled || command_busy.value || manual_busy.value
@@ -816,6 +918,8 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'ac
   } finally {
     tps_control_running.value = false
     command_busy.value = false
+    await refresh_tps_pending_state()
+    if (operation === 'park') await refresh_tps_face()
   }
 }
 
@@ -1408,7 +1512,7 @@ onMounted(() => {
           Найдено несколько тахеометров. Выберите нужный прибор вручную — приложение не будет отправлять команды на первый COM-порт автоматически.
         </p>
         <div class="button-row">
-          <button class="btn btn-primary" type="button" :disabled="!selected_instrument_device?.enabled" @click="tps_remote_open = true">Ручное управление</button>
+          <button class="btn btn-primary" type="button" :disabled="!selected_instrument_device?.enabled || command_busy || manual_busy" @click="open_tps_remote">Ручное управление</button>
           <button v-if="selected_tps_capabilities.parking" class="btn btn-danger" type="button"
             :disabled="!selected_instrument_device?.enabled || command_busy || manual_busy || !!running_cycle_id"
             @click="run_tps_control('park')">Парковка</button>
@@ -1430,6 +1534,26 @@ onMounted(() => {
           <dt>Связь со станцией</dt><dd>Установлена</dd>
           <dt>Состояние прибора</dt><dd>Не предоставляется текущим API</dd>
         </dl>
+        <section class="tps-face-control" aria-label="Сторона трубы">
+          <div><strong>Текущий Face:</strong>
+            <span>{{ tps_current_face === 'face_i' ? 'Face I' : tps_current_face === 'face_ii' ? 'Face II' : 'не определён' }}</span>
+          </div>
+          <div class="button-row">
+            <button class="btn" type="button" :disabled="tps_face_busy || command_busy || manual_busy" @click="refresh_tps_face">Обновить Face</button>
+            <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_i' }"
+              :disabled="tps_face_busy || command_busy || manual_busy || tps_current_face === 'face_i'"
+              @click="change_tps_face('face_i')">Face I</button>
+            <button class="btn" type="button" :class="{ 'btn-primary': tps_current_face === 'face_ii' }"
+              :disabled="tps_face_busy || command_busy || manual_busy || tps_current_face === 'face_ii'"
+              @click="change_tps_face('face_ii')">Face II</button>
+          </div>
+        </section>
+        <div class="button-row">
+          <button class="btn btn-danger" type="button"
+            :disabled="!tps_pending_command || command_busy || manual_busy || !!running_cycle_id"
+            @click="reset_tps_pending">Сбросить последнюю команду</button>
+          <small v-if="tps_pending_command" role="status">Есть незавершённая команда. Новые движения могут быть заблокированы до проверки/сброса.</small>
+        </div>
         <label>
           Шаг одного нажатия, градусы
           <input v-model="tps_control_step" type="number" min="0.001" max="5" step="0.001"

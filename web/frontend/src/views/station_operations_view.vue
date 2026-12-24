@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import ManualControl from '@/components/tachymeter_manual_control.vue'
 import PageHeader from '@/components/page_header.vue'
 import StationResultPanel from '@/components/station_result_panel.vue'
 import {
@@ -194,7 +195,7 @@ onMounted(load)
 <template>
   <section>
     <PageHeader title="Операции">
-      <template #actions><button class="btn" :disabled="busy || loading || !station_connected" @click="load">Обновить</button></template>
+      <template #actions><ManualControl v-if="station_connected" :disabled="busy || loading" /><button class="btn" :disabled="busy || loading || !station_connected" @click="load">Обновить</button></template>
     </PageHeader>
     <p v-if="!station_connected" class="notice">Подключитесь к станции во вкладке «Узел».</p>
     <template v-else>
