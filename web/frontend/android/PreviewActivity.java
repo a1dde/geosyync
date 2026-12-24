@@ -549,6 +549,11 @@ public final class PreviewActivity extends Activity {
             String action = request.optString("action", "");
             JSONObject payload = request.optJSONObject("payload");
             if (payload == null) payload = new JSONObject();
+            if ("reset_pending".equals(action)) {
+                Object device_id = payload.opt("device_id");
+                return request.length() == 2 && payload.length() == 1 && device_id instanceof String
+                        && ((String) device_id).matches("[A-Za-z0-9._~-]{1,128}");
+            }
             if (action.startsWith("kolida_")) {
                 Object sequence = payload.opt("sequence");
                 Object device_id = payload.opt("device_id");

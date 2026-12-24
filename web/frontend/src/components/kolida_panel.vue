@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
-  execute_kolida_command, read_kolida_sequence, type KolidaCommand, type StationDevice,
+  execute_kolida_command, read_kolida_sequence, reset_kolida_pending, type KolidaCommand, type StationDevice,
 } from '@/api/station_client'
 import { station_connection, station_connected } from '@/api/station_session'
 import { publish_station_output } from '@/api/station_output'
 import StationResultPanel from '@/components/station_result_panel.vue'
 
+type PanelCommand = KolidaCommand | { action: 'reset_pending' }
 const props = defineProps<{ devices: StationDevice[] }>()
 const emit = defineEmits<{ busy: [value: boolean] }>()
 const directions = { left: 'Влево', right: 'Вправо', up: 'Вверх', down: 'Вниз' } as const
@@ -16,20 +17,20 @@ const serial = computed(() => device.value?.options?.kolida_serial)
 const has_serial = computed(() => typeof serial.value === 'string' && /^[0-9]+$/.test(serial.value))
 const step = ref<number | string>(0.05)
 const is_valid_step = computed(() => typeof step.value === 'number' && step.value > 0 && step.value < 360)
-const pending = ref<{ command: KolidaCommand; title: string } | null>(null)
+const pending = ref<{ command: PanelCommand; title: string } | null>(null)
 const is_busy = ref(false)
 const error = ref('')
 const result = ref<Record<string, unknown> | null>(null)
 const title = ref('')
 let is_mounted = true
 onBeforeUnmount(() => { is_mounted = false })
-watch([device_id, station_connection], () => {
+watch([device_id, serial, station_connection], () => {
   pending.value = null
   result.value = null
   error.value = ''
 })
 
-function prepare(command: KolidaCommand, label: string): void {
+function prepare(command: PanelCommand, label: string): void {
   if (!device.value || !has_serial.value || is_busy.value || pending.value) return
   pending.value = { command, title: label + ' · ' + device_id.value + ' · № ' + serial.value }
   result.value = null
@@ -45,13 +46,18 @@ async function confirm_command(): Promise<void> {
   emit('busy', true)
   let has_sent = false
   try {
-    const sequence = await read_kolida_sequence(connection, target, serial.value)
+    const sequence = await read_kolida_sequence(connection, target, serial.value,
+      request.command.action === 'reset_pending' ? 'reset_pending' : 'manual')
     if (!is_mounted || connection !== station_connection.value || !station_connected.value
       || pending.value !== request || target !== device_id.value) return
     has_sent = true
-    const response = await execute_kolida_command(connection, target, sequence, request.command)
+    const response = request.command.action === 'reset_pending'
+      ? await reset_kolida_pending(connection, target)
+      : await execute_kolida_command(connection, target, sequence, request.command)
     if (connection !== station_connection.value) return
-    title.value = request.title
+    title.value = request.command.action === 'reset_pending'
+      ? 'Прибор остановлен. Незавершённая команда сброшена. Предыдущая цель не считается достигнутой.'
+      : request.title
     if (request.command.action === 'kolida_stop') title.value += ' · Остановка не подтверждена'
     if (request.command.action === 'kolida_atr') title.value += ' · Центрирование не проверено'
     if (request.command.action === 'kolida_distance') title.value += ' · ' + response.slope_distance_m + ' м'
@@ -85,7 +91,8 @@ async function confirm_command(): Promise<void> {
         <strong>{{ pending.title }}</strong>
         <p v-if="is_busy">Выполняется… Дождитесь ответа станции.</p>
         <template v-else>
-          <p>Сверьте номер прибора. Убедитесь, что прибор неподвижен и ничто не мешает повороту.</p>
+          <p v-if="pending.command.action === 'reset_pending'">Сверьте номер прибора. Станция остановит привод и проверит устойчивость прибора. После проверки она отменит предыдущую команду без повторного наведения.</p>
+          <p v-else>Сверьте номер прибора. Убедитесь, что прибор неподвижен и ничто не мешает повороту.</p>
           <div class="button-row">
             <button class="btn" @click="pending = null">Отмена</button>
             <button class="btn btn-primary" @click="confirm_command">Подтвердить команду</button>
@@ -106,6 +113,7 @@ async function confirm_command(): Promise<void> {
           <button class="btn" @click="prepare({ action: 'kolida_distance' }, 'Наклонное расстояние')">Измерить расстояние</button>
           <button class="btn" @click="prepare({ action: 'kolida_park' }, 'Парковка трубы вниз')">Парковка вниз</button>
           <button class="btn" @click="prepare({ action: 'kolida_stop' }, 'Запрос остановки')">Запрос остановки</button>
+          <button class="btn" @click="prepare({ action: 'reset_pending' }, 'Сбросить незавершённую команду')">Сбросить незавершённую команду</button>
         </div>
       </template>
       <p class="notice">Запрос остановки доступен только в простое. Он не прерывает текущую операцию и не подтверждает остановку привода.</p>
