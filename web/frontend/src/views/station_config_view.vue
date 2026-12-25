@@ -131,7 +131,8 @@ const FIELD_OPTIONS: Record<StationConfigSection, FieldOption[]> = {
     ['connection.bus_address', 'Адрес устройства на шине'], ['connection.link_mode', 'Режим линии'],
     ['connection.tcp_host', 'TCP-адрес'], ['connection.tcp_port', 'TCP-порт'],
     ['options.protocol_profile', 'Профиль GeoCOM'], ['options.kolida_serial', 'Серийный номер Kolida KTS-591'],
-    ['options.atr_search_window_deg', 'Окно ATR, градусы (± Hz/V; 0.1–15; default 4)'],
+    ['options.atr_search_window_deg', 'Окно поиска ATR, градусы (± Hz/V; 0.1–15; default 4)'],
+    ['options.atr_fine_adjust_mode', 'FineAdjust · режим точности'],
     ['options.initialize', 'Инициализация при подключении'], ['options.auto_activate', 'Автоматическая активация прибора'], ['options.setup_id', 'Стояние по умолчанию'],
     ['options.face_mode', 'Режим круга'], ['options.use_atr', 'Использовать ATR'],
     ['options.search_rad', 'Радиус поиска'], ['options.verify_aim', 'Проверять наведение'],
@@ -174,7 +175,7 @@ const schema_properties = computed<Record<string, any>>(() => {
   return model?.properties && typeof model.properties === 'object' ? model.properties : {}
 })
 const field_options = computed(() => {
-  const known = FIELD_OPTIONS[props.section].filter(field => ((!field.path.startsWith('options.kolida_') && field.path !== 'options.atr_search_window_deg')
+  const known = FIELD_OPTIONS[props.section].filter(field => ((!field.path.startsWith('options.kolida_') && field.path !== 'options.atr_search_window_deg' && field.path !== 'options.atr_fine_adjust_mode')
     || (selected.value && is_kolida_device(selected.value.value)))
     && (field.path !== 'options.auto_activate' || selected_driver_supports_auto_activate.value))
   const known_paths = new Set(known.map((field) => field.path))
@@ -429,6 +430,11 @@ const enum_options: Record<string, { value: string; label: string }[]> = {
     { value: 'face_ii', label: 'Круг II' },
   ],
   'options.protocol_profile': ['auto', 'leica', 'kolida_kts491r', 'kolida_kts591'].map(value => ({ value, label: value })),
+  'options.atr_fine_adjust_mode': [
+    { value: 'instrument_default', label: 'Не менять режим прибора (по умолчанию)' },
+    { value: 'angle', label: 'По углу · AUT_NORM_MODE (9031:0)' },
+    { value: 'point', label: 'По положению точки · AUT_POINT_MODE (9031:1)' },
+  ],
   'options.face_mode': [
     { value: 'per_point_two_face', label: 'Два круга для каждой точки' },
     { value: 'face_i', label: 'Круг I' },
@@ -779,6 +785,10 @@ function make_patch(path: string, value: unknown): Record<string, unknown> {
   if (path === 'options.atr_search_window_deg'
       && (typeof value !== 'number' || !Number.isFinite(value) || value < 0.1 || value > 15)) {
     throw new Error('Окно ATR должно быть числом от 0.1 до 15 градусов.')
+  }
+  if (path === 'options.atr_fine_adjust_mode'
+      && !['instrument_default', 'angle', 'point'].includes(String(value))) {
+    throw new Error('Выберите режим FineAdjust: по умолчанию, по углу или по положению точки.')
   }
   const parts = path.split('.').map((part) => part.trim())
   if (!parts.length || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
