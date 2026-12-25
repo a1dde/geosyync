@@ -1330,7 +1330,7 @@ export async function park_station_telescope(
 export async function learn_station_point(
   connection: StationConnection,
   device_id: string,
-  payload: { point_id: string; setup_id?: string; face_mode: string; use_atr: boolean; point_name?: string; numeric_id?: number; create_if_missing?: boolean },
+  payload: { point_id: string; setup_id?: string; face_mode: string; use_atr: boolean; operator_confirmed_manual_aim?: boolean; point_name?: string; numeric_id?: number; create_if_missing?: boolean },
 ): Promise<unknown> {
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request<unknown>(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/learn`, {

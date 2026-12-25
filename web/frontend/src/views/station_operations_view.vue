@@ -23,6 +23,8 @@ const setup_id = ref('')
 const cycle_id = ref('')
 const face_mode = ref('per_point_two_face')
 const use_atr = ref(true)
+const manual_aim_retry = ref(false)
+const learn_failed_with_atr = ref(false)
 const allow_partial = ref(false)
 const point_name = ref('')
 const numeric_id = ref('')
@@ -82,8 +84,9 @@ watch([device_id, is_kolida_point], () => {
     setup_id.value = setups.value.find(item => item.id === device_id.value)?.id ?? setups.value[0]?.id ?? ''
   }
 })
-watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, use_atr, allow_partial, point_name,
-  numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false })
+watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, allow_partial, point_name,
+  numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false; manual_aim_retry.value = false; learn_failed_with_atr.value = false })
+watch(use_atr, (enabled) => { if (enabled) manual_aim_retry.value = false })
 const kolida_issue = computed(() => {
   const device = kolida_target.value
   if (!device) return ''
@@ -157,11 +160,14 @@ async function submit(): Promise<void> {
       result.value = await learn_station_point(station_connection.value, device_id.value, {
         point_id: point_id.value, setup_id: setup_id.value, face_mode: face_mode.value,
         use_atr: use_atr.value,
+        operator_confirmed_manual_aim: manual_aim_retry.value,
         ...(point_name.value.trim() ? { point_name: point_name.value.trim() } : {}),
         ...(numeric_id.value.trim() ? { numeric_id: Number(numeric_id.value) } : {}),
         create_if_missing: create_if_missing.value,
       })
       result_title.value = `Learn · ${point_id.value}`
+      learn_failed_with_atr.value = false
+      manual_aim_retry.value = false
       if (target) {
         try { points.value = await read_station_points(connection) }
         catch { points.value = []; error.value = 'Обновите список пунктов после Learn.' }
@@ -179,6 +185,7 @@ async function submit(): Promise<void> {
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Операция завершилась ошибкой.'
+    learn_failed_with_atr.value = mode.value === 'learn' && is_kolida_point.value && use_atr.value
     result.value = { ok: false, error: error.value }
     result_title.value = 'Ошибка операции'
   } finally {
@@ -253,8 +260,14 @@ onMounted(load)
             <span v-if="mode === 'learn'">Learn измеряет по текущему направлению трубы.</span>
           </p>
           <p v-if="kolida_issue" class="notice notice-error">{{ kolida_issue }}</p>
+          <div v-if="learn_failed_with_atr && use_atr && mode === 'learn' && is_kolida_point && !busy" class="notice notice-error">
+            <strong>ATR / автоматическое наведение завершилось ошибкой.</strong>
+            <p>Можно повторить Learn без ATR: тахеометр снимет текущие углы и расстояние по ручному наведению. Перед продолжением оператор должен лично убедиться, что труба действительно наведена на линзу и прибор неподвижен.</p>
+            <button class="btn" :disabled="busy || loading" @click="use_atr = false; manual_aim_retry = true; learn_failed_with_atr = false; is_confirming = false; error = ''; result = null">Повторить Learn без ATR — ручное наведение подтверждаю</button>
+          </div>
           <div v-if="is_confirming && !busy" class="notice">
             <p>Проверьте прибор и свободное пространство для поворота. Цель · {{ mode === 'cycle' ? cycle_id : point_id }}</p>
+            <p v-if="mode === 'learn' && manual_aim_retry"><strong>Подтверждение оператора:</strong> ATR отключён; измерение будет выполнено по текущему ручному наведению.</p>
             <div class="button-row">
               <button class="btn" @click="is_confirming = false">Отмена</button>
               <button class="btn btn-primary" :disabled="!can_submit" @click="submit">Подтвердить {{ mode }}</button>
