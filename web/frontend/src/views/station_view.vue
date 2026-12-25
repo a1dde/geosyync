@@ -870,7 +870,7 @@ async function run_tps_control(operation: 'left' | 'right' | 'up' | 'down' | 'ac
 }
 
 async function start_cycle(cycle: StationCycle): Promise<void> {
-  if (!cycle.enabled || running_cycle_id.value || manual_busy.value || command_busy.value || config_busy.value) return
+  if (running_cycle_id.value || manual_busy.value || command_busy.value || config_busy.value) return
   running_cycle_id.value = cycle.id
   connection_error.value = ''
   action_message.value = ''
@@ -1649,7 +1649,7 @@ onMounted(() => {
             </details>
             <button
               class="btn"
-              :disabled="!cycle.enabled || !!running_cycle_id || manual_busy || command_busy || config_busy"
+              :disabled="!!running_cycle_id || manual_busy || command_busy || config_busy"
               @click="start_cycle(cycle)"
             >
               {{ running_cycle_id === cycle.id ? 'Выполняется…' : 'Запустить сейчас' }}

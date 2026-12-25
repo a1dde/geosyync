@@ -46,8 +46,8 @@ const partial_faces = computed(() => {
 const result_title = ref('Результат операции')
 const tps_devices = computed(() => devices.value.filter((item) => ['tps','leica','total_station'].includes(item.kind.toLowerCase())))
 const kolida_devices = computed(() => tps_devices.value.filter(is_kolida_device))
-const enabled_cycles = computed(() => cycles.value.filter(item => item.enabled
-  && (item.cycle_type === 'sensors' || tps_devices.value.some(device => device.enabled && device.id === item.device_id))))
+const runnable_cycles = computed(() => cycles.value.filter(item =>
+  item.cycle_type === 'sensors' || tps_devices.value.some(device => device.enabled && device.id === item.device_id)))
 const selected_point = computed(() => points.value.find((item) => item.id === point_id.value))
 function face_status(face: 'face_i' | 'face_ii'): { scan: string; learned: boolean } {
   const scans = selected_point.value?.scan_faces as Record<string, { status?: string }> | undefined
@@ -59,7 +59,7 @@ function face_status(face: 'face_i' | 'face_ii'): { scan: string; learned: boole
       && typeof face_learned?.v_rad === 'number' && Number.isFinite(face_learned.v_rad),
   }
 }
-const selected_cycle = computed(() => enabled_cycles.value.find(item => item.id === cycle_id.value))
+const selected_cycle = computed(() => runnable_cycles.value.find(item => item.id === cycle_id.value))
 const is_kolida_point = computed(() => kolida_devices.value.some(item => item.id === device_id.value))
 const kolida_target = computed(() => {
   const cycle = selected_cycle.value
@@ -102,7 +102,7 @@ const kolida_issue = computed(() => {
 })
 const can_submit = computed(() => station_connected.value && !busy.value && !loading.value && !kolida_issue.value
   && (mode.value === 'cycle'
-    ? enabled_cycles.value.some(item => item.id === cycle_id.value)
+    ? runnable_cycles.value.some(item => item.id === cycle_id.value)
     : tps_devices.value.some(item => item.enabled && item.id === device_id.value) && !!point_id.value && !!setup_id.value))
 
 async function load(): Promise<void> {
@@ -122,7 +122,7 @@ async function load(): Promise<void> {
     if (!points.value.some((item) => item.id === point_id.value)) point_id.value = points.value[0]?.id ?? ''
     if (is_kolida_point.value) setup_id.value = String(kolida_target.value?.options?.setup_id || device_id.value)
     else if (!setups.value.some((item) => item.id === setup_id.value)) setup_id.value = setups.value[0]?.id ?? ''
-    if (!enabled_cycles.value.some((item) => item.id === cycle_id.value)) cycle_id.value = enabled_cycles.value[0]?.id ?? ''
+    if (!runnable_cycles.value.some((item) => item.id === cycle_id.value)) cycle_id.value = runnable_cycles.value[0]?.id ?? ''
   } catch (cause) {
     devices.value = []
     cycles.value = []
@@ -209,7 +209,7 @@ onMounted(load)
         <p v-if="loading" class="muted">Загрузка конфигурации…</p>
         <template v-else-if="mode === 'cycle'">
           <label><span class="field-label">Цикл</span>
-            <select v-model="cycle_id"><option value="">Выберите цикл</option><option v-for="cycle in enabled_cycles" :key="cycle.id" :value="cycle.id">{{ cycle.name }} · {{ cycle.id }}</option></select>
+            <select v-model="cycle_id"><option value="">Выберите цикл</option><option v-for="cycle in runnable_cycles" :key="cycle.id" :value="cycle.id">{{ cycle.name }} · {{ cycle.id }} · {{ cycle.enabled ? 'включён' : 'отключён · ручной запуск' }}</option></select>
           </label>
         </template>
         <template v-else>
