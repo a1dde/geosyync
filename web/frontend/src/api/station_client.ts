@@ -378,6 +378,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
     ].includes(path) || config_section.test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:devices|points|cycles|setups)/${encoded_id}/references$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/face$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/devices/${encoded_id}/information$`).test(path)
       || recent_data.test(path)
   }
   if (method === 'PATCH') {
@@ -392,7 +393,7 @@ function _is_station_route(method: string, path: string, body?: unknown): boolea
       || new RegExp(`^${STATION_API_PREFIX}/config/(?:cycles|points|setups)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/config/reset/(?:points|cycles|setups|all)$`).test(path)
       || new RegExp(`^${STATION_API_PREFIX}/cycles/${encoded_id}/run$`).test(path)
-      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face)$`).test(path)
+      || new RegExp(`^${STATION_API_PREFIX}/tps/${encoded_id}/(?:learn|measure|activate|park|aim|face|reset-pending)$`).test(path)
       || (path === `${STATION_API_PREFIX}/command` && _is_record(body)
         && _is_allowed_station_command(body))
   }
@@ -408,6 +409,12 @@ function _is_allowed_station_command(body: Record<string, unknown>): boolean {
   if (typeof body.action !== 'string') return false
   if (read_actions.has(body.action)) return _is_record(body.payload ?? {})
   if (!_is_record(body.payload)) return false
+  if (body.action === 'reset_pending') {
+    return Object.keys(body).length === 2
+      && Object.keys(body.payload).length === 1
+      && typeof body.payload.device_id === 'string'
+      && /^[A-Za-z0-9._~-]{1,128}$/.test(body.payload.device_id)
+  }
   if (body.action.startsWith('kolida_')) {
     const { device_id, direction, step_deg } = body.payload
     if (Object.keys(body).length !== 2 || typeof device_id !== 'string'
@@ -1266,6 +1273,35 @@ export async function activate_station_telescope(
 ): Promise<unknown> {
   const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
   return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/activate`, { method: 'POST' })
+}
+
+export async function read_station_device_information(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { ok: boolean; device_id: string; driver: string; model: string; serial_number: string; firmware: string; motion_stop_required?: boolean | null; fields: Array<{ name: string; value: string; rpc?: string | number; verified?: boolean }>; details?: string[] } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/devices/${safe_device_id}/information`, { method: 'GET' })
+}
+
+/** Close the old KTS-591 connection and establish a fresh, identity/angle-checked session. */
+export async function reset_station_telescope_pending(
+  connection: StationConnection, device_id: string,
+): Promise<{ ok: true; result: { ok: boolean; reset: boolean; motion_stop_required?: boolean; device_id: string } }> {
+  const safe_device_id = _validate_station_id(device_id, 'ID тахеометра')
+  return station_request(connection, `${STATION_API_PREFIX}/tps/${safe_device_id}/reset-pending`, { method: 'POST' })
+}
+
+export const reset_station_telescope_session = reset_station_telescope_pending
+
+/** Command-bridge compatibility wrapper for KTS-591 session reset. */
+export async function reset_kolida_pending(
+  connection: StationConnection, device_id: string,
+): Promise<Record<string, unknown>> {
+  const response = await run_station_command(connection, 'reset_pending', { device_id })
+  const result = _is_record(response) && response.ok === true ? response.result : null
+  if (!_is_record(result) || result.ok !== true || result.reset !== true || result.device_id !== device_id) {
+    throw new Error('Тахеометр не подтвердил обновление сессии.')
+  }
+  return result
 }
 
 export async function read_station_telescope_face(

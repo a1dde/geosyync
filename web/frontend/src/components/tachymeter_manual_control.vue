@@ -8,6 +8,8 @@ import {
   position_station_telescope,
   park_station_telescope,
   read_station_telescope_face,
+  read_station_device_information,
+  reset_station_telescope_session,
   set_station_telescope_face,
   patch_station_config,
   read_station_device_drivers,
@@ -33,6 +35,9 @@ const error = ref('')
 const last_angles = ref<number[] | null>(null)
 const current_face = ref<'face_i' | 'face_ii' | null>(null)
 const face_loading = ref(false)
+const checking_instrument = ref(false)
+const resetting_session = ref(false)
+const instrument_report = ref<{ model: string; serial_number: string; firmware: string; motion_stop_required?: boolean | null; fields: Array<{ name: string; value: string; verified?: boolean }> } | null>(null)
 
 const instrument_devices = computed(() => devices.value.filter(device =>
   ['tps', 'total_station', 'leica', 'kolida'].includes(device.kind.toLowerCase()),
@@ -62,6 +67,7 @@ watch(selected_device_id, () => {
   error.value = ''
   last_angles.value = null
   current_face.value = null
+  instrument_report.value = null
   if (!loading.value && selected_device_id.value && station_connected.value) {
     void refresh_face()
   }
@@ -116,6 +122,49 @@ async function refresh_face(): Promise<void> {
     error.value = cause instanceof Error ? cause.message : 'Не удалось определить Face тахеометра.'
   } finally {
     face_loading.value = false
+  }
+}
+
+async function check_instrument(): Promise<void> {
+  const device = selected_device.value
+  if (!station_connected.value || !device?.enabled || busy.value || checking_instrument.value) return
+  checking_instrument.value = true
+  message.value = ''
+  error.value = ''
+  try {
+    const response = await read_station_device_information(station_connection.value, device.id)
+    instrument_report.value = response.result
+    if (!response.result.ok) message.value = 'Ответ получен частично: проверьте поля без подтверждения.'
+    else message.value = 'Проверка прибора завершена.'
+  } catch (cause) {
+    instrument_report.value = null
+    error.value = cause instanceof Error ? cause.message : 'Не удалось проверить тахеометр.'
+  } finally {
+    checking_instrument.value = false
+  }
+}
+
+async function reset_instrument_session(): Promise<void> {
+  const device = selected_device.value
+  if (!station_connected.value || !device?.enabled || busy.value || resetting_session.value) return
+  if (!window.confirm('Закрыть текущую сессию KTS-591 и открыть новую? Это сбросит программную блокировку движения, но не отправит команду остановки или поворота.')) return
+  resetting_session.value = true
+  busy.value = true
+  error.value = ''
+  message.value = ''
+  try {
+    const response = await reset_station_telescope_session(station_connection.value, device.id)
+    if (response?.ok !== true || response.result?.reset !== true || response.result?.motion_stop_required !== false) {
+      throw new Error('Field_Node не подтвердил создание новой сессии тахеометра.')
+    }
+    const info = await read_station_device_information(station_connection.value, device.id)
+    instrument_report.value = info.result
+    message.value = 'Сессия обновлена. Серийный номер и углы проверены; блокировка движения снята.'
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Не удалось обновить сессию тахеометра.'
+  } finally {
+    resetting_session.value = false
+    busy.value = false
   }
 }
 
@@ -267,6 +316,25 @@ async function set_auto_activation(enabled: boolean): Promise<void> {
             </option>
           </select>
         </label>
+        <section class="face-control" aria-label="Управление кругом тахеометра">
+          <div class="button-row">
+            <button class="btn" type="button" :disabled="busy || checking_instrument || !selected_device?.enabled" @click="check_instrument">
+              {{ checking_instrument ? 'Проверка…' : 'Проверить прибор' }}
+            </button>
+          </div>
+          <dl v-if="instrument_report" class="instrument-report">
+            <div><dt>Движение заблокировано</dt><dd>{{ instrument_report.motion_stop_required === true ? 'Да' : instrument_report.motion_stop_required === false ? 'Нет' : 'Неизвестно' }}</dd></div>
+            <div><dt>Модель</dt><dd>{{ instrument_report.model || '—' }}</dd></div>
+            <div><dt>Серийный номер</dt><dd>{{ instrument_report.serial_number || '—' }}</dd></div>
+            <div><dt>Прошивка</dt><dd>{{ instrument_report.firmware || '—' }}</dd></div>
+            <div v-for="field in instrument_report.fields" :key="field.name"><dt>{{ field.name }}</dt><dd>{{ field.value || '—' }} <small v-if="field.verified === false">(не подтверждено)</small></dd></div>
+          </dl>
+          <div v-if="instrument_report?.motion_stop_required === true" class="button-row">
+            <button class="btn btn-primary" type="button" :disabled="busy || checking_instrument || resetting_session || !selected_device?.enabled" @click="reset_instrument_session">
+              {{ resetting_session ? 'Переподключение…' : 'Сбросить ошибку и переподключить' }}
+            </button>
+          </div>
+        </section>
         <section class="face-control" aria-label="Управление кругом тахеометра">
           <div class="face-status">
             <strong>Текущий Face:</strong>
