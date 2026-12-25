@@ -90,6 +90,7 @@ const selected_setup_id = ref('')
 const manual_face_mode = ref('per_point_two_face')
 const manual_use_atr = ref(true)
 const manual_busy = ref(false)
+const manual_learn_failed_face = ref<'face_i' | 'face_ii' | null>(null)
 const schedule_drafts = ref<Record<string, {
   enabled: boolean
   start_time: string
@@ -1090,6 +1091,36 @@ async function clear_station_measurements(): Promise<void> {
   finally { command_busy.value = false }
 }
 
+function manual_atr_failed_face(message: string): 'face_i' | 'face_ii' | null {
+  const value = message.toLowerCase().replaceAll('-', '_')
+  if (value.includes('face_ii') || value.includes('face ii')) return 'face_ii'
+  if (value.includes('face_i') || value.includes('face i')) return 'face_i'
+  return null
+}
+
+async function confirm_manual_learn_without_atr(face: 'face_i' | 'face_ii'): Promise<void> {
+  if (manual_busy.value || command_busy.value || running_cycle_id.value) return
+  const label = face === 'face_i' ? 'Face I' : 'Face II'
+  if (!window.confirm(`Переведите тахеометр на ${label}, вручную наведитесь точно на центр отражателя и подтвердите Learn без ATR. Прибор должен быть неподвижен.`)) return
+  manual_busy.value = true
+  connection_error.value = ''
+  try {
+    const response = await learn_station_point(connection.value, selected_device_id.value, {
+      point_id: selected_point_id.value.trim(), setup_id: selected_setup_id.value,
+      face_mode: face, use_atr: false, operator_confirmed_manual_aim: true,
+      ...(learn_point_name.value.trim() ? { point_name: learn_point_name.value.trim() } : {}),
+      ...(learn_numeric_id.value.trim() ? { numeric_id: Number(learn_numeric_id.value) } : {}),
+      ...(learn_create_if_missing.value ? { create_if_missing: true } : {}),
+    })
+    set_operation_result(`Learn · ${label} без ATR`, unwrap_result(response))
+    manual_learn_failed_face.value = null
+    await refresh_station()
+  } catch (error) {
+    connection_error.value = error instanceof Error ? error.message : 'Ручной Learn без ATR не выполнен.'
+    manual_learn_failed_face.value = face
+  } finally { manual_busy.value = false }
+}
+
 async function run_manual_operation(operation: 'learn' | 'measure'): Promise<void> {
   if (manual_busy.value || running_cycle_id.value || command_busy.value || config_busy.value) return
   if (!selected_device_id.value || !selected_setup_id.value || (operation === 'measure' && !selected_point_id.value.trim())) {
@@ -1107,6 +1138,12 @@ async function run_manual_operation(operation: 'learn' | 'measure'): Promise<voi
     connection_error.value = 'Для Learn укажите название точки.'
     return
   }
+  const selected_tps = devices.value.find(device => device.id === selected_device_id.value)
+  if (operation === 'learn' && selected_tps && is_kolida_device(selected_tps)
+      && !manual_use_atr.value && manual_face_mode.value === 'per_point_two_face') {
+    connection_error.value = 'Ручной Learn без ATR подтверждается отдельно для одного круга. Выберите Face I или Face II.'
+    return
+  }
   if (operation === 'learn' && !window.confirm('Перед запуском вручную наведите тахеометр на отражатель. Нажмите OK, когда прибор готов к Learn. Ручной Learn не выполняет парковку.')) return
   if (learn_numeric_id.value.trim() && (!Number.isInteger(Number(learn_numeric_id.value)) || Number(learn_numeric_id.value) <= 0)) {
     connection_error.value = 'Numeric ID должен быть положительным целым числом.'
@@ -1114,6 +1151,7 @@ async function run_manual_operation(operation: 'learn' | 'measure'): Promise<voi
   }
   manual_busy.value = true
   connection_error.value = ''
+  manual_learn_failed_face.value = null
   action_message.value = ''
   operation_result.value = null
   operation_result_is_console.value = false
@@ -1124,6 +1162,7 @@ async function run_manual_operation(operation: 'learn' | 'measure'): Promise<voi
         setup_id: selected_setup_id.value,
         face_mode: manual_face_mode.value,
         use_atr: manual_use_atr.value,
+        ...(selected_tps && is_kolida_device(selected_tps) && !manual_use_atr.value ? { operator_confirmed_manual_aim: true } : {}),
         ...(learn_point_name.value.trim() ? { point_name: learn_point_name.value.trim() } : {}),
         ...(learn_numeric_id.value.trim() ? { numeric_id: Number(learn_numeric_id.value) } : {}),
         ...(create_point ? { create_if_missing: true } : {}),
@@ -1139,6 +1178,9 @@ async function run_manual_operation(operation: 'learn' | 'measure'): Promise<voi
     await refresh_station()
   } catch (error) {
     connection_error.value = error instanceof Error ? error.message : 'Операция с тахеометром не выполнена.'
+    if (operation === 'learn' && manual_use_atr.value && selected_tps && is_kolida_device(selected_tps)) {
+      manual_learn_failed_face.value = manual_atr_failed_face(connection_error.value)
+    }
   } finally {
     manual_busy.value = false
   }
@@ -1590,6 +1632,13 @@ onMounted(() => {
           </button>
           <button class="btn" :disabled="manual_busy || command_busy || !!running_cycle_id || !selected_device_id || !selected_point_id || !selected_setup_id" @click="run_manual_operation('measure')">
             Measure single — измерить
+          </button>
+        </div>
+        <div v-if="manual_learn_failed_face" class="notice notice-error">
+          ATR не обнаружил цель на {{ manual_learn_failed_face === 'face_i' ? 'Face I' : 'Face II' }}.
+          Вручную наведитесь на этот круг и подтвердите Learn без ATR.
+          <button class="btn" :disabled="manual_busy || command_busy" @click="confirm_manual_learn_without_atr(manual_learn_failed_face)">
+            Подтвердить ручной Learn · {{ manual_learn_failed_face === 'face_i' ? 'Face I' : 'Face II' }}
           </button>
         </div>
       </section>

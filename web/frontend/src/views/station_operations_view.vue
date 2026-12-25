@@ -25,6 +25,9 @@ const face_mode = ref('per_point_two_face')
 const use_atr = ref(true)
 const manual_aim_retry = ref(false)
 const learn_failed_with_atr = ref(false)
+const learn_atr_failed_face = ref<'face_i' | 'face_ii' | null>(null)
+const learn_manual_completed_faces = ref<string[]>([])
+const learn_manual_fallback_failed = ref(false)
 const allow_partial = ref(false)
 const point_name = ref('')
 const numeric_id = ref('')
@@ -130,7 +133,7 @@ watch([device_id, is_kolida_point], () => {
   }
 })
 watch([mode, device_id, point_id, setup_id, cycle_id, face_mode, allow_partial, point_name,
-  numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false; manual_aim_retry.value = false; learn_failed_with_atr.value = false })
+  numeric_id, create_if_missing, station_connection, loading], () => { is_confirming.value = false; manual_aim_retry.value = false; learn_failed_with_atr.value = false; learn_atr_failed_face.value = null; learn_manual_completed_faces.value = []; learn_manual_fallback_failed.value = false })
 watch(use_atr, (enabled) => { if (enabled) manual_aim_retry.value = false })
 const kolida_issue = computed(() => {
   const device = kolida_target.value
@@ -179,6 +182,89 @@ async function load(): Promise<void> {
   } finally { loading.value = false }
 }
 
+function face_from_atr_error(message: string): 'face_i' | 'face_ii' | null {
+  const normalized = message.toLowerCase().replaceAll('-', '_')
+  if (normalized.includes('face_ii') || normalized.includes('face ii')) return 'face_ii'
+  if (normalized.includes('face_i') || normalized.includes('face i')) return 'face_i'
+  return null
+}
+
+function face_label(face: 'face_i' | 'face_ii'): string {
+  return face === 'face_i' ? 'Face I' : 'Face II'
+}
+
+async function confirm_manual_learn_face(face: 'face_i' | 'face_ii'): Promise<void> {
+  if (busy.value || loading.value || !is_kolida_point.value || mode.value !== 'learn') return
+  const label = face_label(face)
+  if (!window.confirm(
+    `Переведите тахеометр на ${label}, вручную наведитесь точно на центр отражателя и дождитесь полной остановки. ` +
+    `После этого подтвердите ручной Learn без ATR для ${label}. Field_Node проверит, что прибор действительно находится на выбранном круге.`,
+  )) return
+
+  const connection = station_connection.value
+  busy.value = true
+  error.value = ''
+  result.value = null
+  learn_manual_fallback_failed.value = false
+  try {
+    await verify_kolida_device(connection, device_id.value, String(kolida_target.value?.options?.kolida_serial ?? ''))
+    const common = {
+      point_id: point_id.value,
+      setup_id: setup_id.value,
+      point_name: point_name.value.trim() || undefined,
+      numeric_id: numeric_id.value.trim() ? Number(numeric_id.value) : undefined,
+      create_if_missing: create_if_missing.value,
+    }
+    const manual_result = await learn_station_point(connection, device_id.value, {
+      ...common,
+      face_mode: face,
+      use_atr: false,
+      operator_confirmed_manual_aim: true,
+    })
+    learn_manual_completed_faces.value = [...new Set([...learn_manual_completed_faces.value, face])]
+    result.value = manual_result
+    result_title.value = `Learn · ${point_id.value} · ${label} без ATR`
+    learn_failed_with_atr.value = false
+    learn_atr_failed_face.value = null
+    learn_manual_fallback_failed.value = false
+
+    if (face_mode.value === 'per_point_two_face') {
+      const other: 'face_i' | 'face_ii' = face === 'face_i' ? 'face_ii' : 'face_i'
+      if (!learn_manual_completed_faces.value.includes(other)) {
+        try {
+          const other_result = await learn_station_point(connection, device_id.value, {
+            ...common,
+            face_mode: other,
+            use_atr: true,
+          })
+          learn_manual_completed_faces.value = [...new Set([...learn_manual_completed_faces.value, other])]
+          result.value = { ok: true, learn_results: [manual_result, other_result], message: `Learn завершён для ${label} вручную и ${face_label(other)} через ATR.` }
+          result_title.value = `Learn · ${point_id.value} · оба круга`
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : 'ATR не смог выполнить Learn на втором круге.'
+          error.value = message
+          learn_atr_failed_face.value = face_from_atr_error(message) ?? other
+          learn_failed_with_atr.value = true
+          result.value = { ok: false, error: message, completed_faces: learn_manual_completed_faces.value }
+          result_title.value = 'ATR не захватил цель на втором круге'
+        }
+      }
+    }
+    try { points.value = await read_station_points(connection) }
+    catch { error.value = error.value || 'Learn сохранён, но список пунктов не удалось обновить.' }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Ручной Learn без ATR не выполнен.'
+    result.value = { ok: false, error: error.value }
+    learn_atr_failed_face.value = face
+    learn_failed_with_atr.value = true
+    learn_manual_fallback_failed.value = true
+  } finally {
+    is_confirming.value = false
+    if (result.value !== null) publish_station_output(result_title.value, result.value)
+    busy.value = false
+  }
+}
+
 async function submit(): Promise<void> {
   if (!can_submit.value) return
   const target = kolida_target.value
@@ -190,6 +276,7 @@ async function submit(): Promise<void> {
   busy.value = true
   error.value = ''
   result.value = null
+  if (mode.value === 'learn') { learn_manual_completed_faces.value = []; learn_atr_failed_face.value = null; learn_manual_fallback_failed.value = false }
   try {
     if (target) {
       await verify_kolida_device(connection, target.id, String(target.options?.kolida_serial))
@@ -231,6 +318,7 @@ async function submit(): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Операция завершилась ошибкой.'
     learn_failed_with_atr.value = mode.value === 'learn' && is_kolida_point.value && use_atr.value
+    learn_atr_failed_face.value = learn_failed_with_atr.value ? face_from_atr_error(error.value) : null
     result.value = { ok: false, error: error.value }
     result_title.value = 'Ошибка операции'
   } finally {
@@ -305,10 +393,13 @@ onMounted(load)
             <span v-if="mode === 'learn'">Learn измеряет по текущему направлению трубы.</span>
           </p>
           <p v-if="kolida_issue" class="notice notice-error">{{ kolida_issue }}</p>
-          <div v-if="learn_failed_with_atr && use_atr && mode === 'learn' && is_kolida_point && !busy" class="notice notice-error">
-            <strong>ATR / автоматическое наведение завершилось ошибкой.</strong>
-            <p>Можно повторить Learn без ATR: тахеометр снимет текущие углы и расстояние по ручному наведению. Перед продолжением оператор должен лично убедиться, что труба действительно наведена на линзу и прибор неподвижен.</p>
-            <button class="btn" :disabled="busy || loading" @click="use_atr = false; manual_aim_retry = true; learn_failed_with_atr = false; is_confirming = false; error = ''; result = null">Повторить Learn без ATR — ручное наведение подтверждаю</button>
+          <div v-if="learn_failed_with_atr && mode === 'learn' && is_kolida_point && !busy" class="notice notice-error">
+            <strong v-if="!learn_manual_fallback_failed">ATR не обнаружил цель на {{ learn_atr_failed_face ? face_label(learn_atr_failed_face) : 'одном из кругов' }}.</strong>
+            <strong v-else>Ручной Learn для {{ learn_atr_failed_face ? face_label(learn_atr_failed_face) : 'выбранного круга' }} не завершился.</strong>
+            <p v-if="!learn_manual_fallback_failed">Не сохраняем это наведение как Learn автоматически. Переведите прибор на указанный круг, вручную наведитесь точно на центр отражателя и подтвердите Learn без ATR. Field_Node проверит фактический Face и не будет переключать круг после подтверждения.</p>
+            <p v-else>Проверьте, что тахеометр действительно находится на этом круге и вручную наведён на центр отражателя, затем повторите подтверждение.</p>
+            <button v-if="learn_atr_failed_face" class="btn" :disabled="busy || loading" @click="confirm_manual_learn_face(learn_atr_failed_face)">{{ learn_manual_fallback_failed ? 'Повторить' : 'Подтвердить' }} ручной Learn · {{ face_label(learn_atr_failed_face) }} без ATR</button>
+            <p v-else class="muted">Не удалось определить Face из ответа станции. Проверьте журнал и повторите Learn отдельно для нужного круга.</p>
           </div>
           <div v-if="is_confirming && !busy" class="notice">
             <p>Проверьте прибор и свободное пространство для поворота. Цель · {{ mode === 'cycle' ? cycle_id : point_id }}</p>
