@@ -45,6 +45,51 @@ const partial_faces = computed(() => {
       `${row.point_id ?? ''} · нет измерения на круге ${key === 'face_i' ? 'I' : 'II'}`)
   })
 })
+const learn_atr_requested = computed(() => {
+  if (!result.value || typeof result.value !== 'object') return false
+  const response = result.value as Record<string, any>
+  const data = response.result && typeof response.result === 'object' ? response.result : response
+  return data.atr_requested === true
+})
+const learn_atr_face_status = computed(() => {
+  if (mode.value !== 'learn' || !is_kolida_point.value || !result.value || typeof result.value !== 'object') return []
+  const response = result.value as Record<string, any>
+  const data = response.result && typeof response.result === 'object' ? response.result : response
+  if (data.atr_requested !== true) return []
+
+  // Raw GeoCOM exchange records preserve AUT_FineAdjust's return code. Pair
+  // each FineAdjust with the most recently confirmed instrument face (RPC 2026).
+  // Use the last FineAdjust result per face so a successful retry supersedes
+  // an earlier no-target response.
+  const latest_by_face: Record<string, number> = {}
+  let current_face: string | null = null
+  if (Array.isArray(data.geocom_raw)) {
+    for (const exchange of data.geocom_raw) {
+      if (!exchange || typeof exchange !== 'object') continue
+      if (exchange.rpc_id === 2026) {
+        const side = Array.isArray(exchange.response_fields) ? String(exchange.response_fields[0] ?? '') : ''
+        if (side === '0') current_face = 'face_i'
+        else if (side === '1') current_face = 'face_ii'
+      } else if (exchange.rpc_id === 9037 && current_face) {
+        const code = Number(exchange.rpc_return_code)
+        if (Number.isFinite(code)) latest_by_face[current_face] = code
+      }
+    }
+  }
+
+  const labels: Record<string, string> = { face_i: 'Face I', face_ii: 'Face II' }
+  const statuses = ['face_i', 'face_ii'].flatMap(face => {
+    const code = latest_by_face[face]
+    if (code === undefined) return []
+    return [{ face, label: labels[face], code, ok: code === 0 }]
+  })
+  if (statuses.length) return statuses
+
+  const checked = Array.isArray(data.atr_checked_faces) ? data.atr_checked_faces as string[] : []
+  return ['face_i', 'face_ii'].filter(face => checked.includes(face)).map(face => ({
+    face, label: labels[face], code: 0, ok: true,
+  }))
+})
 const result_title = ref('Результат операции')
 const tps_devices = computed(() => devices.value.filter((item) => ['tps','leica','total_station'].includes(item.kind.toLowerCase())))
 const kolida_devices = computed(() => tps_devices.value.filter(is_kolida_device))
@@ -274,6 +319,18 @@ onMounted(load)
             </div>
           </div>
         </template>
+        <div v-if="mode === 'learn' && is_kolida_point && learn_atr_requested" class="notice" aria-live="polite">
+          <strong>Результат ATR по кругам</strong>
+          <template v-if="learn_atr_face_status.length">
+            <p v-for="face in learn_atr_face_status" :key="face.face">
+              {{ face.label }}:
+              <strong v-if="face.ok">ATR сработал — FineAdjust завершился успешно.</strong>
+              <strong v-else class="atr-failed">ATR не сработал — код GeoCOM {{ face.code }}.</strong>
+            </p>
+          </template>
+          <p v-else>В результате операции нет сохранённых данных, чтобы определить исход ATR отдельно для каждого круга.</p>
+          <small>Успешное сохранение углов Learn через EDM fallback не означает, что ATR захватил отражатель.</small>
+        </div>
         <p v-if="error" class="notice notice-error" role="alert">{{ error }}</p>
         <button v-if="!is_confirming || busy" class="btn btn-primary" :disabled="!can_submit || loading" @click="submit">
           {{ busy ? 'Выполняется…' : mode === 'learn' ? 'Выполнить Learn' : mode === 'measure' ? 'Измерить пункт' : 'Запустить цикл' }}
@@ -295,7 +352,10 @@ onMounted(load)
 .operation-config-collapse[open] > summary { border-radius:12px 12px 0 0; }
 .operation-config-collapse[open] > .operation-form { border-radius:0 0 12px 12px; margin-top:0; }
 .operation-form { min-width:0; display:grid; gap:14px; max-width:820px; }
-.face-state { display:grid; gap:4px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-size:13px; }\n.face-state small { color:var(--muted); }\n.learn-extra { padding-top:12px; border-top:1px solid var(--border); }
+.face-state { display:grid; gap:4px; padding:10px 12px; border:1px solid var(--border); border-radius:10px; font-size:13px; }
+.face-state small { color:var(--muted); }
+.atr-failed { color:var(--danger-text, #b42318); }
+.learn-extra { padding-top:12px; border-top:1px solid var(--border); }
 .check-field { display:flex; align-items:center; gap:8px; align-self:end; min-height:40px; }
 @media(max-width:600px) { .operation-modes { display:grid; grid-template-columns:1fr; } }
 </style>
