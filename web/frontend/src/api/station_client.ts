@@ -1,177 +1,51 @@
-export type StationConfigSection = 'station' | 'connection' | 'wifi' | 'devices' | 'points' | 'setups' | 'cycles'
+import type {
+  StationConfigSection,
+  KolidaCommand,
+  StationCommandAction,
+  StationConnection,
+  StationDiscovery,
+  DiscoveredStation,
+  StationCycleSchedule,
+  StationCycle,
+  StationDevice,
+  StationDeviceConfigResult,
+  StationPoint,
+  StationSetup,
+  StationDetectedDevice,
+  StationDeviceDiscovery,
+  StationRecord,
+  StationCycleRunSummary,
+  StationCycleRunResult,
+  StationCycleRunResponse,
+  StationRecentData,
+  StationDeviceDriver,
+  StationSensorDriver,
+} from './station_types'
+import { _validate_api_base_url, _is_discovered_station, _is_record, _is_cycle_run_response, _validate_station_id, is_valid_step_result } from './station_validators'
 
-export type KolidaCommand =
-  | { action: 'kolida_step'; direction: 'left' | 'right' | 'up' | 'down'; step_deg: number }
-  | { action: 'kolida_atr' | 'kolida_distance' | 'kolida_park' | 'kolida_stop' }
-
-export type StationCommandAction =
-  | KolidaCommand['action'] | 'reset_pending'
-  | 'status' | 'system_info' | 'devices' | 'cycles' | 'connection' | 'queue' | 'logs' | 'get_config'
-  | 'get_config_section' | 'get_config_schema' | 'get_config_references' | 'get_device_config' | 'recent_data'
-  | 'patch_config' | 'update_config_section' | 'update_device_config' | 'add_config_entry'
-  | 'delete_measurements' | 'clear_logs' | 'delete_config_entry' | 'reset_config'
-
-export type StationConnection = {
-  base_url: string
-  api_base_url?: string
-  token: string
-}
-
-export type StationDiscovery = {
-  station_id?: string
-  station_name?: string
-  api_base_url: string
-  api_version?: string
-  capabilities?: string[]
-}
-
-export type DiscoveredStation = {
-  service_name: string
-  host: string
-  port: number
-  base_url: string
-  station_id?: string
-  station_name?: string
-  api_version?: string
-  api_available?: boolean
-}
-
-export type StationCycleSchedule = {
-  enabled: boolean
-  start_time?: string
-  end_time?: string
-  start_date?: string
-  end_date?: string
-}
-
-export type StationCycle = {
-  id: string
-  name: string
-  cycle_type: 'leica' | 'sensors'
-  enabled: boolean
-  interval_seconds?: number
-  device_id?: string
-  setup_id?: string
-  face_mode?: string
-  point_ids?: string[]
-  /** Sensor setup IDs (equal to their owning sensor device IDs). */
-  sensor_ids?: string[]
-  sensor_id?: string
-  schedule?: StationCycleSchedule
-}
-
-export type StationDevice = {
-  id: string
-  kind: string
-  name: string
-  enabled: boolean
-  driver?: string
-  /** Device options include setup_id; Field_Node keeps it equal to id. */
-  options?: Record<string, unknown>
-}
-
-
-export type StationDeviceConfigResult = {
-  updated: boolean
-  created?: boolean
-  device_id: string
-  setup_id: string
-  setup_created?: boolean
-  enabled: boolean
-}
-
-export type StationPoint = Record<string, unknown> & {
-  id: string
-  name?: string
-}
-
-export type StationSetup = Record<string, unknown> & {
-  id: string
-  name?: string
-}
-
-export type StationDetectedDevice = {
-  device_id: string
-  port?: string
-  baud?: number
-  registered?: boolean
-  already_registered?: boolean
-}
-
-export type StationDeviceDiscovery = {
-  started: boolean
-  interval_seconds: number
-  known_ports: string[]
-  detected: StationDetectedDevice[]
-  last_scan: string | null
-}
-
-export type StationRecord = Record<string, unknown> & {
-  event_id?: string
-  kind?: string
-  ok?: boolean
-  recorded_at?: string
-  observed_at?: string
-  cycle_type?: string
-  point_name?: string
-  point_id?: string
-  sensor_name?: string
-  sensor_id?: string
-}
-
-export type StationCycleRunSummary = {
-  ok: boolean
-  status: string
-  measurement_records_count?: number
-  successful_measurements_count?: number
-  failed_measurements_count: number
-}
-
-export type StationCycleRunResult = {
-  cycle_id: string
-  cycle_type: 'leica' | 'sensors'
-  cycle_run_id: string
-  summary: StationCycleRunSummary
-}
-
-export type StationCycleRunResponse = {
-  ok: true
-  result: StationCycleRunResult
-}
-
-export type StationRecentData = {
-  count: number
-  records: StationRecord[]
-}
-
-export type StationDeviceDriver = {
-  key: string
-  name: string
-  device_kind: 'sensor' | 'tps'
-  sensor_type: string
-  description: string
-  observations: string[]
-  link_modes: string[]
-  descriptor_available?: boolean
-  capabilities?: Record<string, boolean>
-  supports_activation?: boolean
-  supports_auto_activation?: boolean
-  supports_parking?: boolean
-  supports_aiming?: boolean
-}
-
-export type StationSensorDriver = {
-  key: string
-  name: string
-  sensor_type: string
-  description: string
-  observations: string[]
-  readings: Record<string, Record<string, string>>
-  link_modes: string[]
-  serial_baud: number | null
-  bus_address: number | null
-  default_observation: string | null
-}
+export type {
+  StationConfigSection,
+  KolidaCommand,
+  StationCommandAction,
+  StationConnection,
+  StationDiscovery,
+  DiscoveredStation,
+  StationCycleSchedule,
+  StationCycle,
+  StationDevice,
+  StationDeviceConfigResult,
+  StationPoint,
+  StationSetup,
+  StationDetectedDevice,
+  StationDeviceDiscovery,
+  StationRecord,
+  StationCycleRunSummary,
+  StationCycleRunResult,
+  StationCycleRunResponse,
+  StationRecentData,
+  StationDeviceDriver,
+  StationSensorDriver,
+} from './station_types'
 
 type StationBridgeResponse = {
   status: number
@@ -295,74 +169,6 @@ function _normalize_base_url(base_url: string): string {
     throw new Error('Путь в адресе станции содержит недопустимый сегмент.')
   }
   return `${parsed_url.origin}${path}`
-}
-
-function _validate_api_base_url(api_base_url: string, base_url: string): string {
-  let parsed_url: URL
-  try {
-    parsed_url = new URL(api_base_url)
-  } catch {
-    throw new Error('Станция вернула некорректный api_base_url.')
-  }
-  const root_url = new URL(base_url)
-  const path = parsed_url.pathname.replace(/\/+$/, '')
-  if (!['http:', 'https:'].includes(parsed_url.protocol)
-    || parsed_url.origin !== root_url.origin
-    || parsed_url.username
-    || parsed_url.password
-    || !path.endsWith(STATION_API_PREFIX)
-    || parsed_url.search
-    || parsed_url.hash) {
-    throw new Error('api_base_url станции не соответствует адресу подключения.')
-  }
-  return `${parsed_url.origin}${path}`
-}
-
-function _is_discovered_station(candidate: unknown): candidate is DiscoveredStation {
-  if (typeof candidate !== 'object' || candidate === null) return false
-  const station = candidate as Record<string, unknown>
-  return typeof station.service_name === 'string'
-    && typeof station.host === 'string'
-    && typeof station.port === 'number'
-    && Number.isInteger(station.port)
-    && station.port > 0
-    && station.port <= 65535
-    && station.base_url === `http://${station.host}:${station.port}`
-    && (station.station_id === undefined || typeof station.station_id === 'string')
-    && (station.station_name === undefined || typeof station.station_name === 'string')
-    && (station.api_version === undefined || typeof station.api_version === 'string')
-    && (station.api_available === undefined || typeof station.api_available === 'boolean')
-}
-
-function _is_record(candidate: unknown): candidate is Record<string, unknown> {
-  return typeof candidate === 'object' && candidate !== null && !Array.isArray(candidate)
-}
-
-function _is_cycle_run_response(response: unknown): response is StationCycleRunResponse {
-  if (typeof response !== 'object' || response === null) return false
-  const response_body = response as Record<string, unknown>
-  if (response_body.ok !== true
-    || typeof response_body.result !== 'object' || response_body.result === null) return false
-
-  const result = response_body.result as Record<string, unknown>
-  if (typeof result.summary !== 'object' || result.summary === null) return false
-  const summary = result.summary as Record<string, unknown>
-  return typeof result.cycle_id === 'string'
-    && (result.cycle_type === 'leica' || result.cycle_type === 'sensors')
-    && typeof result.cycle_run_id === 'string'
-    && typeof summary.ok === 'boolean'
-    && typeof summary.status === 'string'
-    && typeof summary.failed_measurements_count === 'number'
-    && Number.isFinite(summary.failed_measurements_count)
-    && summary.failed_measurements_count >= 0
-    && (summary.measurement_records_count === undefined
-      || (typeof summary.measurement_records_count === 'number'
-        && Number.isFinite(summary.measurement_records_count)
-        && summary.measurement_records_count >= 0))
-    && (summary.successful_measurements_count === undefined
-      || (typeof summary.successful_measurements_count === 'number'
-        && Number.isFinite(summary.successful_measurements_count)
-        && summary.successful_measurements_count >= 0))
 }
 
 function _is_station_route(method: string, path: string, body?: unknown): boolean {
@@ -809,17 +615,6 @@ export async function verify_kolida_device(
   }
 }
 
-function is_valid_step_result(result: Record<string, unknown>): boolean {
-  const errors = result.error_arcsec
-  if (!Array.isArray(errors) || errors.length !== 2 || !errors.every(Number.isFinite)) return false
-  const target = result.target_rad
-  if (Array.isArray(target) && target.length === 2 && target.every(Number.isFinite)
-    && target[1] > Math.PI && target[1] < 2 * Math.PI) {
-    return Math.abs(errors[0]) <= 2 && Math.abs(errors[1]) <= 4.1
-  }
-  return Math.hypot(...errors) <= 2
-}
-
 export async function execute_kolida_command(
   connection: StationConnection, device_id: string, command: KolidaCommand,
 ): Promise<Record<string, unknown>> {
@@ -1224,14 +1019,6 @@ export async function run_station_cycle(
   return response
 }
 
-
-function _validate_station_id(value: string, label: string): string {
-  if (!value.trim() || value === '.' || value === '..' || value.includes('/') || value.includes('\\')
-    || /[\u0000-\u001f]/.test(value)) {
-    throw new Error(`${label} содержит неподдерживаемые символы.`)
-  }
-  return encodeURIComponent(value)
-}
 
 export async function aim_station_telescope(
   connection: StationConnection,
